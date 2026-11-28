@@ -286,19 +286,44 @@ typedef uint32_t (*rg_ab_get_fn)(void* user);  /* 1 = on now (restored at the en
  * (~78k calls) to serve those, so a client that only hides chunks leaves the hook off with mesh_proxy_subscribe (the
  * older call = no flags): its RG_MCF_OUT_OF_BVH hides then apply to nothing and answer RG_E_UNAVAILABLE. */
 #define RG_MPF_NEEDS_BVH 1u
+/* Include morph-target mesh proxies. Such events carry the component's .morphtarget hash in mesh_hash and
+ * match the subscription's hash filter using that same hash. Subscriptions without this flag get ordinary meshes. */
+#define RG_MPF_INCLUDE_MORPH 2u
+/* With INCLUDE_MORPH and a mesh filter, request a bounded CPU copy of the uploaded index data for stream updates. */
+#define RG_MPF_MORPH_INDEX_DATA 4u
 enum rg_mesh_proxy_event { RG_MESH_PROXY_CREATED = 0, RG_MESH_PROXY_DESTROYED = 1 };
 typedef struct rg_mesh_proxy_info {
   uint32_t struct_size;  /* sizeof(rg_mesh_proxy_info) - fields are only ever appended */
   rg_handle proxy;       /* valid from CREATED until DESTROYED */
-  uint64_t mesh_hash;    /* FNV-1a 64 of the .mesh path (the component's `mesh`) */
-  const void* component; /* the entity component that set the proxy up (an entSkinnedMeshComponent / entMeshComponent) */
+  uint64_t mesh_hash;    /* FNV-1a 64 of the component's .mesh path, or .morphtarget when morphed == 1 */
+  const void* component; /* the entity component that set the proxy up */
   const void* entity;    /* that component's owner entity, NULL = none - whose proxy it is */
   uint32_t chunk_count;  /* entries of the proxy's chunk table (every LOD) - the size mesh_proxy_chunks wants */
   uint32_t skinned;      /* 1 = set up by a skinned mesh component (or a garment) */
+  uint32_t morphed;      /* 1 = morph-target mesh proxy; only reported with RG_MPF_INCLUDE_MORPH */
 } rg_mesh_proxy_info;
 /* CREATED: on the thread that made the proxy (a job thread too), the proxy built, before its first frame.
  * DESTROYED: before the engine frees it - the handle is already dead (calls on it answer RG_E_ARG). */
 typedef void (*rg_mesh_proxy_fn)(void* user, uint32_t event, const rg_mesh_proxy_info* info);
+/* A vertex stream written by the engine, on the direct list that recorded its production. The source is in
+ * COPY_SOURCE during the callback. Record CopyBufferRegion from [offset, offset + bytes) into a client-owned
+ * COPY_DEST resource on this list. The list and source are borrowed for this call. */
+typedef struct rg_mesh_stream_update {
+  uint32_t struct_size;
+  rg_handle proxy;
+  void* cmdlist;   /* ID3D12GraphicsCommandList* */
+  void* buffer;    /* ID3D12Resource* */
+  uint64_t offset;
+  uint64_t bytes;
+  uint32_t frame;  /* recording frame, not proof of GPU completion */
+  /* Optional tail. Index data is the mesh's CPU upload, borrowed for this callback. Null when not requested or available. */
+  const void* index_data;
+  uint32_t index_bytes;
+  uint32_t reserved;
+  float quantization[8]; /* two float4s, valid when index_data is non-null */
+} rg_mesh_stream_update;
+typedef void (*rg_mesh_stream_fn)(void* user, const rg_mesh_stream_update* info);
+
 typedef struct rg_mesh_chunk_info {
   uint32_t chunk;       /* the mesh chunk index (renderChunkInfos[], every LOD's own) - its bit in chunk_bits */
   uint32_t lod;
@@ -870,8 +895,8 @@ typedef struct rg_host {
 
   /* 2026-10-31: MESH PROXIES - the engine's mesh render proxies as components set them up (rg_mesh_proxy_info).
    * mesh_proxy_subscribe: fn gets CREATED / DESTROYED for every proxy of these meshes (path hashes, copied; count 0 =
-   * every mesh - thousands at a save load). Proxies a component does not set up (heads' morph targets, the distant
-   * crowd, world meshes, foliage) are not reported. A handle (the subscription), RG_E_ARG, RG_E_FULL (16 in all),
+   * every ordinary mesh - thousands at a save load). Morph-target meshes need mesh_proxy_subscribe_flags and
+   * RG_MPF_INCLUDE_MORPH. Distant crowd, world meshes and foliage are not reported. A handle (the subscription), RG_E_ARG, RG_E_FULL (16 in all),
    * RG_E_LATE after registration. Register-time. Check struct_size before calling any of the three. */
   rg_handle (*mesh_proxy_subscribe)(const char* name, const uint64_t* mesh_hashes, uint32_t count, rg_mesh_proxy_fn fn,
                                     void* user);
@@ -990,6 +1015,10 @@ typedef struct rg_host {
    * Register-time: right after lease_register, before the engine creates its libraries. 0 = ok, RG_E_ARG (not an RT
    * lease, not the caller's), RG_E_LATE (registration closed). */
   int32_t (*lease_rt_scope)(rg_handle lease, uint32_t scoped);
+  /* Register one callback on the caller's subscription with RG_MPF_INCLUDE_MORPH. Register-time.
+   * Updates are opportunistic: no callback for a cached stream or a producer with an unverified copy scope.
+   * The client owns its snapshot, including its lifetime and synchronization with subsequent GPU use. */
+  int32_t (*mesh_proxy_stream_updates)(rg_handle sub, rg_mesh_stream_fn fn, void* user);
 } rg_host;
 
 RG_HOST_EXPORT const rg_host* rg_host_get(uint32_t version);

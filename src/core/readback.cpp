@@ -57,7 +57,7 @@ constexpr uint32_t kMaxReqs = 256;        // finished requests beyond this are f
 constexpr uint32_t kMarker = 0x5EADB000u;
 
 enum class Kind { kBlock, kFlow, kVsOut };
-constexpr uint32_t kMaxDraws = 64;               // vsout: draws:<n> at most
+constexpr uint32_t kMaxDraws = 512;              // vsout: draws:<n> at most (dev: 64 was eaten by grass before the trunks)
 constexpr uint64_t kMaxSoBytes = 128ull << 20;   // vsout: one draw's Stream Output buffer at most
 constexpr uint64_t kSoHeader = 256;              // vsout: the filled-size counter's slot before the data
 

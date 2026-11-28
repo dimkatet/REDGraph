@@ -188,6 +188,19 @@ constexpr uintptr_t kNvBuildAsExRet = 0x2fa77b0;     // the BLAS batch builder -
 // RenderProxyInitInfo&) (CreateProxy, and the morph target proxy's ctor).
 constexpr uintptr_t kSkinnedSetupRenderProxy = 0x4b2d80;
 constexpr uintptr_t kSkinnedSetupRenderProxyRet = 0x715187;  // SkinnedMeshComponent::CreateRenderingProxy -> it
+constexpr uintptr_t kMorphSetupRenderProxy = 0x946344;
+constexpr uintptr_t kMorphSetupRenderProxyRet = 0x947d6a;  // MorphTargetSkinnedMeshComponent::CreateRenderingProxy
+constexpr uintptr_t kMorphProxyCtor = 0xfcadd4;
+constexpr uintptr_t kMorphProxyCtorRet = 0x3d9b4a;  // CRenderInterface::CreateProxy (morph branch)
+constexpr uintptr_t kMorphFlushWeights = 0x771a8c;
+constexpr uintptr_t kMorphFlushWeightsRet = 0x771a87;  // CRenderProxy_MorphTargetMesh::CollectedTick
+constexpr uintptr_t kMorphUavBarrier = 0x3e8b5c;  // GpuApi::BarrierBufferUAV(count, refs)
+constexpr uintptr_t kMorphRestoreBarrierRet = 0x771978;  // RestoreBase
+constexpr uintptr_t kMorphAddBarrierRet = 0x2606d57;     // AddMorphTarget_Vertices via its one-buffer wrapper
+constexpr uint8_t kFlushPendingBarriersHead[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x91, 0x34, 0x05, 0, 0};
+constexpr uintptr_t kCtxPendingBarriers = 0x528;
+constexpr uintptr_t kCtxPendingBarrierCount = 0x534;
+constexpr uintptr_t kCtxBufferStates = 0x568;  // current (as opposed to initial) states, keyed by BufferRef
 constexpr uintptr_t kMeshSetupRenderProxy = 0x7156d4;
 constexpr uintptr_t kMeshSetupRenderProxyRet = 0x715328;     // MeshComponent::CreateRenderingProxy -> it
 constexpr uintptr_t kMeshProxyCtor = 0x3dad50;
@@ -342,6 +355,7 @@ constexpr uint32_t kTexSlots = 32768;
 // {i32 refCount (< 0 = unused), +8 BufferDesc, +0x18 ID3D12Resource*}
 constexpr uintptr_t kBufContainer = 0x5c0ae0;
 constexpr uintptr_t kBufResource = 0x18;
+constexpr uintptr_t kBufByteSize = 0x8;  // low u32 of BufferDesc stored by GpuApi::CreateBuffer
 
 // ---- our own render-graph node (M6, render_nodes.cpp) ----
 // rend::NodeGraphFactory::Register(factory, NodeGroupID, const SRenderNodeParameters&) - every Create<T> -> it

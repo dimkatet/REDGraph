@@ -6,8 +6,8 @@
 // How a proxy is known: a component's SetupRenderProxy(this, initData&) (skinned 0x4b2d80 - the garment's calls it
 // too - and plain 0x7156d4) fills the init data on its caller's stack, then CreateProxy runs the proxy ctor with
 // RenderProxyInitInfo + 0 == that init data (run 2026-10-31: 82 matched this way, 0 by the CRenderMesh). The ctor's
-// return gives the proxy; its dtor (from ??_G) ends it. Morph target components (heads), the distant crowd, world
-// nodes and foliage make proxies another way: not seen here.
+// return gives the proxy; its dtor (from ??_G) ends it. Morph target components have their own setup and ctor.
+// Their dtor calls the same mesh base dtor. The distant crowd, world nodes and foliage are outside this path.
 // The chunk table (MaterialLodGroups::Apply, the ctor's only - a new array per proxy): *(proxy + 0x118), 48 B per
 // entry, per LOD l [byte(proxy + 0x122 + 2l) + i, i < byte(proxy + 0x123 + 2l)], LODs = byte(proxy + 0xf4); entry
 // +0 CRenderMaterial* (its +0x130 = the template's short name, a CName: "hair"), +0x22 u16 mesh chunk index, +0x28 u16
@@ -21,13 +21,17 @@
 
 #include <Windows.h>
 #include <d3d12.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -45,6 +49,14 @@ namespace {
 
 using namespace e231;
 
+// 2.5, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
+constexpr uintptr_t kMorphMeshVtable = 0x30b12a8;
+constexpr uintptr_t kMeshSetupRenderData = 0x623d8c;
+constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
+                                                0x48, 0x89, 0x7c, 0x24, 0x20};
+uint32_t g_stream_index_subs = 0;
+bool g_att_morph_indices = false;
+
 constexpr uint32_t kMaxSubs = kMaxMeshSubs;  // RG_MAX_MESH_SUBS (limits.hpp)
 constexpr uint32_t kSlots = 4096;     // live proxies of subscribed meshes
 constexpr uint32_t kMaxLods = 8, kMaxEntries = 64;
@@ -58,9 +70,14 @@ struct Sub {
   void* user;
   uint32_t flags;                // RG_MPF_*
   std::vector<uint64_t> meshes;  // sorted; empty = every mesh
+  rg_mesh_stream_fn stream = nullptr;
+  void* stream_user = nullptr;
 };
 Sub g_subs[kMaxSubs];
 std::atomic<uint32_t> g_nsubs{0};
+std::mutex g_sub_mx;
+uint32_t g_stream_subs = 0;  // registration ends before the hooks are attached
+bool g_att_morph_barrier = false;
 
 struct Slot {
   uintptr_t proxy = 0;  // 0 = free
@@ -69,6 +86,7 @@ struct Slot {
   const void* comp = nullptr;
   const void* entity = nullptr;
   bool skinned = false;
+  bool morphed = false;
   uint32_t subs = 0;         // the subscriptions that got CREATED
   uint64_t bits[kMaxSubs];   // per subscription: the chunks it hides...
   uint32_t flags[kMaxSubs];  // ... and what it takes from their masks
@@ -263,8 +281,22 @@ struct Setup {
   uint64_t mesh;
   const void* comp;
   bool skinned;
+  bool morph = false;
 };
 std::unordered_map<uintptr_t, Setup> g_setup_of;
+
+// MeshProxyCensus only. Keep engine resource ownership with the proxy. A match in a resource's remaining range is
+// evidence for locating the draw; it is insufficient to publish a resource view or guarantee GPU ordering.
+struct MorphTrace {
+  uint64_t resource = 0;
+  uint64_t va = 0, upper_bytes = 0;
+  uint32_t buffer_id = 0, frame = 0;
+};
+std::mutex g_morph_mx;
+std::unordered_map<uintptr_t, MorphTrace> g_morph_trace;
+std::set<std::pair<uint64_t, uintptr_t>> g_morph_views;
+std::atomic<uint32_t> g_pending_morph_views{0};
+bool g_att_morph_setup = false, g_att_morph_ctor = false, g_att_morph_flush = false;
 
 std::atomic<bool> g_census{false};
 std::unordered_set<uint64_t> g_census_logged;  // g_mx
@@ -308,6 +340,50 @@ bool copy_guarded(void* dst, uintptr_t src, size_t n) {
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
+}
+
+struct MorphIndices {
+  uintptr_t mesh;
+  uint32_t buffer_id = 0;
+  std::vector<uint8_t> data;
+};
+std::mutex g_morph_indices_mx;
+std::shared_ptr<const MorphIndices> g_morph_indices[32];
+size_t g_morph_indices_next = 0;
+
+using SetupRenderDataFn = void (*)(void*, const void*, const void*, uint32_t, uint32_t, uint32_t, const void*);
+SetupRenderDataFn g_orig_setup_render_data = nullptr;
+
+void d_setup_render_data(void* mesh, const void* header, const void* data, uint32_t vb_bytes, uint32_t ib_bytes,
+                         uint32_t ib_offset, const void* label) {
+  const auto addr = reinterpret_cast<uintptr_t>(mesh);
+  uint64_t vtable = 0;
+  std::shared_ptr<MorphIndices> snapshot;
+  // SetupRenderData creates the index upload from data + ib_offset in both the shared and split buffer paths.
+  if (data && ib_bytes && ib_bytes <= 512 * 1024 && ib_offset <= 64 * 1024 * 1024 &&
+      read_u64(addr, &vtable) && vtable == g_base + kMorphMeshVtable) {
+    snapshot = std::make_shared<MorphIndices>();
+    snapshot->mesh = addr;
+    snapshot->data.resize(ib_bytes);
+    if (!copy_guarded(snapshot->data.data(), reinterpret_cast<uintptr_t>(data) + ib_offset, ib_bytes)) snapshot.reset();
+  }
+  g_orig_setup_render_data(mesh, header, data, vb_bytes, ib_bytes, ib_offset, label);
+  if (!snapshot || !copy_guarded(&snapshot->buffer_id, addr + 0x34, sizeof snapshot->buffer_id) || !snapshot->buffer_id)
+    return;
+  std::lock_guard<std::mutex> lock(g_morph_indices_mx);
+  g_morph_indices[g_morph_indices_next++ % std::size(g_morph_indices)] = std::move(snapshot);
+}
+
+std::shared_ptr<const MorphIndices> morph_indices(uintptr_t mesh) {
+  uint32_t id = 0;
+  if (!copy_guarded(&id, mesh + 0x34, sizeof id) || !id) return {};
+  std::lock_guard<std::mutex> lock(g_morph_indices_mx);
+  const size_t count = (std::min)(g_morph_indices_next, std::size(g_morph_indices));
+  for (size_t i = 0; i < count; ++i) {
+    const auto& snapshot = g_morph_indices[(g_morph_indices_next - 1 - i) % std::size(g_morph_indices)];
+    if (snapshot->mesh == mesh && snapshot->buffer_id == id) return snapshot;
+  }
+  return {};
 }
 
 struct Entry {
@@ -461,6 +537,8 @@ using SetupFn = void (*)(void*, void*);
 using SetupMeshFn = void (*)(void*, bool, void*);  // ent::MeshComponent's: a bool before the init data
 SetupFn g_orig_skinned = nullptr;
 SetupMeshFn g_orig_mesh = nullptr;
+SetupFn g_orig_morph_setup = nullptr;
+SetupFn g_orig_morph_flush = nullptr;
 void d_setup_skinned(void* comp, void* init) {
   g_orig_skinned(comp, init);
   note_setup(comp, init, true);
@@ -468,6 +546,164 @@ void d_setup_skinned(void* comp, void* init) {
 void d_setup_mesh(void* comp, bool b, void* init) {
   g_orig_mesh(comp, b, init);
   note_setup(comp, init, false);
+}
+
+void d_morph_setup(void* comp, void* init) {
+  g_orig_morph_setup(comp, init);
+  uint64_t resource = 0;
+  // The component's RaRef<MorphTargetMesh> is a resource path at +0x200 (RED4ext.SDK).
+  if (!init || !comp || !read_u64(reinterpret_cast<uintptr_t>(comp) + 0x200, &resource) || !resource) return;
+  std::lock_guard<std::mutex> lk(g_mx);
+  g_setup_of[reinterpret_cast<uintptr_t>(init)] = {resource, comp, true, true};
+}
+
+uint32_t morph_buffer(uintptr_t proxy) {
+  uint64_t mesh = 0, ref = 0;
+  return read_u64(proxy + 0xd8, &mesh) && mesh && read_u64(mesh + 0x30, &ref) ? static_cast<uint32_t>(ref) : 0;
+}
+
+uint8_t* recording_context() {
+  return reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+}
+
+template <typename T>
+T stream_field(const void* base, size_t offset) {
+  T value;
+  std::memcpy(&value, static_cast<const uint8_t*>(base) + offset, sizeof value);
+  return value;
+}
+
+struct MorphWrite {
+  uintptr_t proxy;
+  uint8_t* ctx = nullptr;
+  ID3D12GraphicsCommandList* list = nullptr;
+  uint32_t id = 0;
+};
+thread_local MorphWrite* t_morph_write = nullptr;
+using MorphBarrierFn = void (*)(uint32_t, const uint32_t*);
+MorphBarrierFn g_orig_morph_barrier = nullptr;
+
+void d_morph_barrier(uint32_t count, const uint32_t* refs) {
+  const auto ret = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_base;
+  g_orig_morph_barrier(count, refs);
+  auto* write = t_morph_write;
+  if (!write || count != 1 || (ret != kMorphRestoreBarrierRet && ret != kMorphAddBarrierRet)) return;
+  const uint32_t id = morph_buffer(write->proxy);
+  if (!id || *refs != id) return;
+  auto* ctx = recording_context();
+  if (!ctx) return;
+  auto* list = stream_field<ID3D12GraphicsCommandList*>(ctx, kCtxCmdList);
+  if (!list) return;
+  // The two call sites are after the dispatch. Confirm it queued a UAV barrier for this resource.
+  auto* resource = render_flow::engine_buffer(id, nullptr);
+  const auto n = stream_field<uint32_t>(ctx, kCtxPendingBarrierCount);
+  const auto* pending = stream_field<const D3D12_RESOURCE_BARRIER*>(ctx, kCtxPendingBarriers);
+  if (!resource || !n || !pending || n > stream_field<uint32_t>(ctx, kCtxPendingBarriers + 8)) return;
+  const auto& barrier = pending[n - 1];
+  if (barrier.Type != D3D12_RESOURCE_BARRIER_TYPE_UAV || barrier.UAV.pResource != resource) return;
+  if (write->id && (write->id != id || write->ctx != ctx || write->list != list)) {
+    write->list = nullptr;
+    return;
+  }
+  write->id = id;
+  write->ctx = ctx;
+  write->list = list;
+}
+
+bool stream_is_uav(const uint8_t* ctx, uint32_t id) {
+  // Read-only lookup matching the table traversal in GpuApi::TransitionBuffer (0x337da0 -> 0x1eaf30).
+  const auto* table = ctx + kCtxBufferStates;
+  const auto count = stream_field<uint32_t>(table, 0x08);
+  const auto capacity = stream_field<uint32_t>(table, 0x0c);
+  const auto* buckets = stream_field<const uint32_t*>(table, 0);
+  const auto* entries = stream_field<const uint8_t*>(table, 0x10);
+  const auto stride = stream_field<uint32_t>(table, 0x1c);
+  const auto slots = stream_field<uint32_t>(table, 0x18);
+  if (!count || !capacity || !buckets || !entries || stride < 0x10 || !slots) return false;
+  uint32_t index = buckets[id % capacity];
+  for (uint32_t i = 0; i < count && index < slots; ++i) {
+    const auto* entry = entries + size_t(index) * stride;
+    if (stream_field<uint32_t>(entry, 4) == id && stream_field<uint32_t>(entry, 8) == id)
+      return stream_field<uint32_t>(entry, 0x0c) == D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    index = stream_field<uint32_t>(entry, 0);
+  }
+  return false;
+}
+
+void publish_stream(const MorphWrite& write, rg_handle handle, uint32_t subs) {
+  auto* list = write.list;
+  if (!list || recording_context() != write.ctx ||
+      stream_field<ID3D12GraphicsCommandList*>(write.ctx, kCtxCmdList) != list ||
+      morph_buffer(write.proxy) != write.id || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+      !stream_is_uav(write.ctx, write.id)) return;
+  ID3D12Resource* resource = nullptr;
+  uint64_t offset = 0, bytes = 0;
+  if (!render_flow::engine_buffer_span(write.id, &resource, &offset, &bytes)) return;
+
+  // Flush the producer's pending UAV barrier, then return the whole buffer to the state in the engine's tracker.
+  reinterpret_cast<void (*)(void*)>(g_base + kFlushPendingBarriers)(write.ctx);
+  D3D12_RESOURCE_BARRIER barrier{};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+  list->ResourceBarrier(1, &barrier);
+  rg_mesh_stream_update update{sizeof update, handle, list, resource, offset, bytes, render_frame()};
+  std::shared_ptr<const MorphIndices> indices;
+  if (subs & g_stream_index_subs) {
+    uint64_t mesh = 0;
+    if (read_u64(write.proxy + 0xd8, &mesh) && mesh &&
+        copy_guarded(update.quantization, mesh + 0x10, sizeof update.quantization)) indices = morph_indices(mesh);
+  }
+  for (uint32_t i = 0; i < kMaxSubs; ++i) {
+    if (!(subs >> i & 1)) continue;
+    const auto& s = g_subs[i];
+    const bool include_indices = indices && (s.flags & RG_MPF_MORPH_INDEX_DATA);
+    update.index_data = include_indices ? indices->data.data() : nullptr;
+    update.index_bytes = include_indices ? static_cast<uint32_t>(indices->data.size()) : 0;
+    clients::Running running(reinterpret_cast<const void*>(s.stream));
+    s.stream(s.stream_user, &update);
+  }
+  std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+  list->ResourceBarrier(1, &barrier);
+}
+
+void d_morph_flush(void* self, void* ctx) {
+  MorphWrite write{reinterpret_cast<uintptr_t>(self)};
+  rg_handle handle = 0;
+  uint32_t subs = 0;
+  if (g_att_morph_barrier) {
+    std::lock_guard<std::mutex> lock(g_mx);
+    if (const auto it = g_slot_of.find(write.proxy); it != g_slot_of.end()) {
+      subs = g_slot[it->second].subs & g_stream_subs;
+      handle = handle_of(it->second);
+    }
+  }
+  auto* previous = t_morph_write;
+  t_morph_write = subs ? &write : nullptr;
+  g_orig_morph_flush(self, ctx);
+  t_morph_write = previous;
+  if (write.list) publish_stream(write, handle, subs);
+  if (!census_on()) return;
+  const auto proxy = reinterpret_cast<uintptr_t>(self);
+  uint64_t mesh = 0, buffer_ref = 0;
+  // FlushWeights reads the morph render mesh at +0xd8. RestoreBase and AddMorphTarget_Vertices bind its +0x30 to u0.
+  if (!read_u64(proxy + 0xd8, &mesh) || !mesh || !read_u64(mesh + 0x30, &buffer_ref)) return;
+  const auto id = static_cast<uint32_t>(buffer_ref);
+  if (!id) return;
+  std::lock_guard<std::mutex> lk(g_morph_mx);
+  auto it = g_morph_trace.find(proxy);
+  if (it == g_morph_trace.end() || it->second.buffer_id == id) return;
+  auto& t = it->second;
+  uint64_t bytes = 0;
+  const uint64_t va = render_flow::engine_buffer_va(id, &bytes);
+  if (!va || !bytes) return;
+  g_morph_views.erase({t.va, proxy});
+  g_morph_views.emplace(va, proxy);
+  g_pending_morph_views.store(static_cast<uint32_t>(g_morph_views.size()), std::memory_order_release);
+  t.va = va, t.upper_bytes = bytes, t.buffer_id = id, t.frame = render_frame();
+  g_sdk->logger->InfoF(g_handle, "[proxy morph] res %016llx proxy %p buffer %u va 0x%llx upper %llu frame %u ctx %p",
+                       static_cast<unsigned long long>(t.resource), self, id, static_cast<unsigned long long>(va),
+                       static_cast<unsigned long long>(bytes), t.frame, ctx);
 }
 
 void fire(uint32_t subs, uint32_t event, const rg_mesh_proxy_info& info) {
@@ -480,38 +716,44 @@ void fire(uint32_t subs, uint32_t event, const rg_mesh_proxy_info& info) {
 
 using CtorFn = void* (*)(void*, const void*);
 CtorFn g_orig_ctor = nullptr;
-void* d_ctor(void* self, const void* info) {
-  void* r = g_orig_ctor(self, info);
-  g_n_ctors.fetch_add(1, std::memory_order_relaxed);
+CtorFn g_orig_morph_ctor = nullptr;
+void note_created(void* self, const void* info, bool morph) {
   uint64_t init = 0;
-  if (!self || !info || !read_u64(reinterpret_cast<uintptr_t>(info), &init) || !init) return r;
+  if (!self || !info || !read_u64(reinterpret_cast<uintptr_t>(info), &init) || !init) return;
   Setup st;
   {
     std::lock_guard<std::mutex> lk(g_mx);
     auto it = g_setup_of.find(static_cast<uintptr_t>(init));
-    if (it == g_setup_of.end()) return r;
+    if (it == g_setup_of.end() || it->second.morph != morph) return;
     st = it->second;
     g_setup_of.erase(it);  // one proxy per setup
+  }
+  if (st.morph && census_on() && g_att_morph_flush) {
+    std::lock_guard<std::mutex> lk(g_morph_mx);
+    if (g_morph_trace.size() < kCensusMax) g_morph_trace[reinterpret_cast<uintptr_t>(self)] = {st.mesh};
   }
   Slot info_only;
   info_only.mesh = st.mesh, info_only.comp = st.comp, info_only.skinned = st.skinned;
   uint64_t owner = 0;
   if (read_u64(reinterpret_cast<uintptr_t>(st.comp) + kOffOwner, &owner)) info_only.entity = reinterpret_cast<const void*>(owner);
   const auto proxy = reinterpret_cast<uintptr_t>(self);
-  if (g_census.load(std::memory_order_relaxed) && st.skinned) census_log(proxy, info_only);
+  if (g_census.load(std::memory_order_relaxed) && st.skinned && !st.morph) census_log(proxy, info_only);
   // the subscriptions that want this mesh
   uint32_t subs = 0;
   const uint32_t ns = g_nsubs.load(std::memory_order_acquire);
-  for (uint32_t i = 0; i < ns; ++i)
+  for (uint32_t i = 0; i < ns; ++i) {
+    if (st.morph && !(g_subs[i].flags & RG_MPF_INCLUDE_MORPH)) continue;
     if (g_subs[i].meshes.empty() || std::binary_search(g_subs[i].meshes.begin(), g_subs[i].meshes.end(), st.mesh))
       subs |= 1u << i;
-  if (!subs) return r;
+  }
+  if (!subs) return;
   static thread_local Table t;
   const uint32_t entries = read_table(proxy, &t) ? t.n : 0;
   rg_mesh_proxy_info ev{};
   ev.struct_size = sizeof ev;
   ev.mesh_hash = st.mesh, ev.component = st.comp, ev.entity = info_only.entity;
   ev.chunk_count = entries, ev.skinned = st.skinned ? 1u : 0u;
+  ev.morphed = st.morph ? 1u : 0u;
   {
     std::lock_guard<std::mutex> lk(g_mx);
     uint32_t s = 0;
@@ -520,13 +762,14 @@ void* d_ctor(void* self, const void* info) {
       static std::atomic<bool> warned{false};
       if (!warned.exchange(true))
         g_sdk->logger->WarnF(g_handle, "mesh proxies: %u live proxies of subscribed meshes - the rest NOT reported", kSlots);
-      return r;
+      return;
     }
     Slot& x = g_slot[s];
     const uint32_t gen = (x.gen + 1) & 0x7ffff;
     x = Slot{};
     x.gen = gen ? gen : 1;
     x.proxy = proxy, x.mesh = st.mesh, x.comp = st.comp, x.entity = ev.entity, x.skinned = st.skinned, x.subs = subs;
+    x.morphed = st.morph;
     g_slot_of[proxy] = s;
     g_collected[s].store(0, std::memory_order_relaxed);
     set_bvh_out(s, false);
@@ -537,12 +780,34 @@ void* d_ctor(void* self, const void* info) {
   }
   g_n_created.fetch_add(1, std::memory_order_relaxed);
   fire(subs, RG_MESH_PROXY_CREATED, ev);
+}
+
+void* d_ctor(void* self, const void* info) {
+  void* r = g_orig_ctor(self, info);
+  g_n_ctors.fetch_add(1, std::memory_order_relaxed);
+  note_created(self, info, false);
+  return r;
+}
+
+void* d_morph_ctor(void* self, const void* info) {
+  void* r = g_orig_morph_ctor(self, info);
+  // The base constructor has already run but must leave this setup for the derived constructor.
+  note_created(r, info, true);
   return r;
 }
 
 using DtorFn = void (*)(void*);
 DtorFn g_orig_dtor = nullptr;
 void d_dtor(void* self) {
+  if (g_att_morph_flush) {
+    std::lock_guard<std::mutex> lk(g_morph_mx);
+    auto it = g_morph_trace.find(reinterpret_cast<uintptr_t>(self));
+    if (it != g_morph_trace.end()) {
+      g_morph_views.erase({it->second.va, reinterpret_cast<uintptr_t>(self)});
+      g_pending_morph_views.store(static_cast<uint32_t>(g_morph_views.size()), std::memory_order_release);
+      g_morph_trace.erase(it);
+    }
+  }
   if (g_live.load(std::memory_order_relaxed)) {
     rg_mesh_proxy_info ev{};
     uint32_t subs = 0;
@@ -554,6 +819,7 @@ void d_dtor(void* self) {
         ev.struct_size = sizeof ev;
         ev.proxy = handle_of(it->second);
         ev.mesh_hash = x.mesh, ev.component = x.comp, ev.entity = x.entity, ev.skinned = x.skinned ? 1u : 0u;
+        ev.morphed = x.morphed ? 1u : 0u;
         subs = x.subs;
         x.proxy = 0;  // the handle is dead from here: a hide in the callback answers RG_E_ARG
         set_bvh_out(it->second, false);
@@ -674,15 +940,15 @@ rg_handle subscribe(const char* name, const uint64_t* meshes, uint32_t count, rg
                     uint32_t flags) {
   if (!registration_open()) return RG_E_LATE;
   if (!fn || (count && !meshes)) return RG_E_ARG;
-  if (flags & ~RG_MPF_NEEDS_BVH) return RG_E_ARG;  // a bit the host does not know: the client wants something else
-  static std::mutex m;
-  std::lock_guard<std::mutex> lock(m);
+  if (flags & ~(RG_MPF_NEEDS_BVH | RG_MPF_INCLUDE_MORPH | RG_MPF_MORPH_INDEX_DATA)) return RG_E_ARG;
+  if ((flags & RG_MPF_MORPH_INDEX_DATA) && (!(flags & RG_MPF_INCLUDE_MORPH) || !count)) return RG_E_ARG;
+  std::lock_guard<std::mutex> lock(g_sub_mx);
   const uint32_t i = g_nsubs.load();
   if (i >= kMaxSubs) return RG_E_FULL;
   Sub& s = g_subs[i];
   s.name = name && *name ? name : "?";
   s.fn = fn, s.user = user, s.flags = flags;
-  s.meshes.assign(meshes, meshes + count);
+  if (count) s.meshes.assign(meshes, meshes + count);
   std::sort(s.meshes.begin(), s.meshes.end());
   g_nsubs.store(i + 1, std::memory_order_release);
   g_sdk->logger->InfoF(g_handle, "mesh proxies: '%s' subscribed to %u mesh(es)%s%s", s.name, count,
@@ -690,6 +956,20 @@ rg_handle subscribe(const char* name, const uint64_t* meshes, uint32_t count, rg
                        flags & RG_MPF_NEEDS_BVH ? " - needs the BVH: the instance descs are edited"
                                                 : " - chunks only: the instance descs are left to the engine");
   return static_cast<rg_handle>(i + 1);
+}
+
+int32_t stream_updates(rg_handle sub, rg_mesh_stream_fn fn, void* user) {
+  if (!registration_open()) return RG_E_LATE;
+  std::lock_guard<std::mutex> lock(g_sub_mx);
+  if (!fn || sub <= 0 || static_cast<uint32_t>(sub) > g_nsubs.load()) return RG_E_ARG;
+  auto& s = g_subs[sub - 1];
+  if (!(s.flags & RG_MPF_INCLUDE_MORPH)) return RG_E_ARG;
+  if (s.stream) return RG_E_TAKEN;
+  s.stream = fn;
+  s.stream_user = user;
+  g_stream_subs |= 1u << (sub - 1);
+  if (s.flags & RG_MPF_MORPH_INDEX_DATA) g_stream_index_subs |= 1u << (sub - 1);
+  return 0;
 }
 
 int32_t chunks(rg_handle proxy, rg_mesh_chunk_info* out, uint32_t max) {
@@ -862,6 +1142,29 @@ int32_t bvh_desc(rg_handle proxy, rg_bvh_desc* out) {
 
 bool needed() { return census_on() || g_nsubs.load() > 0; }
 
+void census_vertex_view(const void* list, uint64_t va, uint32_t bytes, uint32_t stride) {
+  if (!g_pending_morph_views.load(std::memory_order_acquire) || !va || !bytes || !stride) return;
+  std::lock_guard<std::mutex> lk(g_morph_mx);
+  const auto end = g_morph_views.upper_bound({va, UINTPTR_MAX});
+  if (end == g_morph_views.begin()) return;
+  const uint64_t base = std::prev(end)->first;
+  for (auto it = g_morph_views.lower_bound({base, 0}); it != end;) {
+    const auto proxy = it->second;
+    const auto& t = g_morph_trace.at(proxy);
+    if (bytes > t.upper_bytes || va - base > t.upper_bytes - bytes) {
+      ++it;
+      continue;
+    }
+    it = g_morph_views.erase(it);
+    g_sdk->logger->InfoF(g_handle, "[proxy morph] res %016llx proxy %p candidate IA slot 0 list %p va 0x%llx "
+                         "offset %llu view bytes %u stride %u flush frame %u bind frame %u",
+                         static_cast<unsigned long long>(t.resource), reinterpret_cast<const void*>(proxy), list,
+                         static_cast<unsigned long long>(va), static_cast<unsigned long long>(va - t.va), bytes, stride,
+                         t.frame, render_frame());
+  }
+  g_pending_morph_views.store(static_cast<uint32_t>(g_morph_views.size()), std::memory_order_release);
+}
+
 // 2026-11-03: the instance-desc hook is for the subscriptions that NEED the BVH (RG_MPF_NEEDS_BVH), not for every
 // mesh-proxy subscription: it is a post-detour on a writer the engine calls once per scene instance per frame (~78k),
 // and a client that only hides chunks gets nothing from it. A swap / desc / OUT_OF_BVH hide from a subscription without
@@ -890,6 +1193,39 @@ void attach() {
     detach_hook(kMeshProxyCtor);
     g_att_ctor = false;
   }
+  const uint32_t nsubs = g_nsubs.load(std::memory_order_acquire);
+  const bool wants_morph = census_on() || std::any_of(g_subs, g_subs + nsubs, [](const Sub& s) {
+    return (s.flags & RG_MPF_INCLUDE_MORPH) != 0;
+  });
+  if (g_att_dtor && wants_morph) {
+    g_att_morph_ctor = attach_hook(kMorphProxyCtor, kMorphProxyCtorRet, reinterpret_cast<void*>(&d_morph_ctor),
+                                   reinterpret_cast<void**>(&g_orig_morph_ctor), "morph mesh proxy ctor");
+    g_att_morph_setup = g_att_morph_ctor && attach_hook(kMorphSetupRenderProxy, kMorphSetupRenderProxyRet,
+        reinterpret_cast<void*>(&d_morph_setup), reinterpret_cast<void**>(&g_orig_morph_setup), "morph mesh proxy setup");
+    if (g_att_morph_ctor && !g_att_morph_setup) {
+      detach_hook(kMorphProxyCtor);
+      g_att_morph_ctor = false;
+    }
+    if (g_att_morph_setup && (census_on() || g_stream_subs))
+      g_att_morph_flush = attach_hook(kMorphFlushWeights, kMorphFlushWeightsRet, reinterpret_cast<void*>(&d_morph_flush),
+                                       reinterpret_cast<void**>(&g_orig_morph_flush), "morph proxy FlushWeights");
+    if (g_att_morph_flush && g_stream_subs &&
+        call_site_ok(g_base, kMorphAddBarrierRet, kMorphUavBarrier) &&
+        std::memcmp(reinterpret_cast<const void*>(g_base + kFlushPendingBarriers), kFlushPendingBarriersHead,
+                    sizeof kFlushPendingBarriersHead) == 0) {
+      g_att_morph_barrier = attach_hook(kMorphUavBarrier, kMorphRestoreBarrierRet,
+          reinterpret_cast<void*>(&d_morph_barrier), reinterpret_cast<void**>(&g_orig_morph_barrier),
+          "morph vertex stream producer barriers");
+    }
+    if (g_att_morph_barrier && g_stream_index_subs)
+      g_att_morph_indices = attach_hook_head(kMeshSetupRenderData, kMeshSetupRenderDataHead,
+          sizeof kMeshSetupRenderDataHead, reinterpret_cast<void*>(&d_setup_render_data),
+          reinterpret_cast<void**>(&g_orig_setup_render_data), "morph mesh index uploads");
+    g_sdk->logger->InfoF(g_handle, "mesh proxies: morph lifecycle %s, census %s, stream updates %s",
+                         g_att_morph_setup ? "HOOKED" : "NOT hooked",
+                         census_on() && g_att_morph_flush ? "HOOKED" : "off",
+                         g_att_morph_barrier ? "HOOKED" : (g_stream_subs ? "UNAVAILABLE" : "off"));
+  }
   if (g_att_ctor)
     g_att_collect = attach_hook_head(kMeshProxyCollect, kMeshProxyCollectHead, sizeof kMeshProxyCollectHead,
                                      reinterpret_cast<void*>(&d_collect), reinterpret_cast<void**>(&g_orig_collect),
@@ -908,6 +1244,25 @@ void attach() {
 }
 
 void detach() {
+  if (g_att_morph_indices) detach_hook(kMeshSetupRenderData);
+  g_att_morph_indices = false;
+  {
+    std::lock_guard<std::mutex> lock(g_morph_indices_mx);
+    for (auto& snapshot : g_morph_indices) snapshot.reset();
+    g_morph_indices_next = 0;
+  }
+  if (g_att_morph_setup) detach_hook(kMorphSetupRenderProxy);
+  if (g_att_morph_ctor) detach_hook(kMorphProxyCtor);
+  if (g_att_morph_barrier) detach_hook(kMorphUavBarrier);
+  g_att_morph_barrier = false;
+  if (g_att_morph_flush) detach_hook(kMorphFlushWeights);
+  g_att_morph_setup = g_att_morph_ctor = g_att_morph_flush = false;
+  {
+    std::lock_guard<std::mutex> lk(g_morph_mx);
+    g_morph_trace.clear();
+    g_morph_views.clear();
+    g_pending_morph_views.store(0, std::memory_order_release);
+  }
   if (g_att_prepare) detach_hook(kPrepareInstanceDesc);
   {  // no desc is edited from here: what waited for one goes to the fence retire
     std::lock_guard<std::mutex> lk(g_retire_mx);

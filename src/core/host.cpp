@@ -473,6 +473,12 @@ __declspec(noinline) rg_handle w_mesh_proxy_subscribe(const char* name, const ui
   return r;
 }
 // The 2026-10-31 entry (no flags): a subscription that only hides chunks - no flags is exactly RG_MPF_* 0.
+__declspec(noinline) int32_t w_mesh_proxy_stream_updates(rg_handle sub, rg_mesh_stream_fn fn, void* user) {
+  const auto owner = clients::owner_check(_ReturnAddress(), clients::sMeshProxy, sub, "mesh_proxy_stream_updates");
+  if (owner != 0) return owner;
+  return mesh_proxy::stream_updates(sub, fn, user);
+}
+
 __declspec(noinline) rg_handle w_mesh_proxy_subscribe_v1(const char* name, const uint64_t* meshes, uint32_t count,
                                                          rg_mesh_proxy_fn fn, void* user) {
   return w_mesh_proxy_subscribe(name, meshes, count, fn, user, 0);
@@ -588,6 +594,7 @@ const rg_host kHost = {
     &h_rt_hit_records,
     &w_mesh_proxy_subscribe,
     &w_lease_rt_scope,
+    &w_mesh_proxy_stream_updates,
 };
 
 }  // namespace

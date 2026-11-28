@@ -153,6 +153,7 @@ void STDMETHODCALLTYPE d_set_vb(void* cl, UINT start, UINT n, const D3D12_VERTEX
     t_ib.vb0 = v[0].BufferLocation;
     t_ib.vb0_size = v[0].SizeInBytes;
     t_ib.vb0_stride = v[0].StrideInBytes;
+    mesh_proxy::census_vertex_view(cl, t_ib.vb0, t_ib.vb0_size, t_ib.vb0_stride);
   }
   g_orig_set_vb(cl, start, n, v);
 }

@@ -16,6 +16,7 @@
 #include "core/limits.hpp"
 
 struct ID3D12PipelineState;
+struct ID3D12Resource;
 
 namespace core {
 
@@ -238,7 +239,9 @@ bool ia_views(IaViews* out);
 // mesh_proxy.cpp - the engine's mesh render proxies (rg_host::mesh_proxy_*) + [Diagnostics] MeshProxyCensus
 namespace mesh_proxy {
 bool census_on();
+int32_t stream_updates(rg_handle sub, rg_mesh_stream_fn fn, void* user);
 void enable_census();  // at Load
+void census_vertex_view(const void* list, uint64_t va, uint32_t bytes, uint32_t stride);
 rg_handle subscribe(const char* name, const uint64_t* meshes, uint32_t count, rg_mesh_proxy_fn fn, void* user,
                     uint32_t flags);
 int32_t chunks(rg_handle proxy, rg_mesh_chunk_info* out, uint32_t max);
@@ -305,6 +308,7 @@ uint32_t flow_hash(rg_handle h);  // the name hash of a registered resource, 0 =
 void request(const void* node_ctx, uint8_t type, uint32_t name_hash, const void* payload, uint32_t size);
 void* flow_texture(rg_handle h, uint32_t* gpuapi_id);
 void* engine_buffer(uint32_t gpuapi_id, uint64_t* bytes);  // a GpuApi buffer id -> its ID3D12Resource*, NULL = none
+bool engine_buffer_span(uint32_t gpuapi_id, ID3D12Resource** resource, uint64_t* offset, uint64_t* bytes);
 uint64_t engine_buffer_va(uint32_t gpuapi_id, uint64_t* bytes);  // ... -> its GPU VA (a sub-allocation's own), 0 = none
 uint32_t flow_transition(rg_handle h, uint32_t d3d12_state);
 void flow_stats(rg_handle h, rg_flow_stats* out);

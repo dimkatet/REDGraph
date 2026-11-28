@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2
+
+- For mod developers: `RG_MPF_INCLUDE_MORPH`, `RG_MPF_MORPH_INDEX_DATA`, and `mesh_proxy_stream_updates(sub, fn, user)`
+  — mesh-proxy subscriptions can now include morph-target instances and receive their runtime morph-weight stream
+  updates. One entry appended to `rg_host` (the last); API version stays 1.
+
 ## 0.7.1
 
 - `device_ready` callbacks (shared by every client) were capped at 8 in host.cpp, outside limits.hpp: with several heavy

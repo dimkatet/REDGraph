@@ -225,3 +225,46 @@ set loaded, HideVanilla off) `mesh_proxy_hide(proxy, 0, 0)`. The hair-VS patch g
   into a live chunk entry vs. the collection reading it (a torn read of a u16 cannot happen; a stale one costs one
   frame).
 * The restore path of the material override backup (if any) - else drop the re-assert.
+
+
+### Morph mesh stream census (2.5, 2026-11-25)
+
+[Diagnostics] MeshProxyCensus observes morph setup and FlushWeights without publishing a client handle. The derived proxy constructor consumes the init pointer after the base constructor returns. The base destructor retires the observation. The guarded call sites are setup
+0x946344 / 0x947d6a and FlushWeights 0x771a8c / 0x771a87. FlushWeights reads the render mesh from proxy +0xd8;
+both RestoreBase and AddMorphTarget_Vertices bind that mesh's BufferRef at +0x30 to compute UAV slot 0.
+The existing IA census compares the address to IA slot 0 while a candidate is pending.
+
+In the 11:38:11 REDGraph log, female V's head (c15f385337ca3011, BufferRef 31966) matched the exact base VA and
+1,214,032-byte extent of the vertex view, with stride 24. Eyes (7bf2002fae12683e) and several separate facial
+meshes did too. Two eye proxies shared the same buffer. Interior matches in the remaining resource range are
+diagnostic leads only, since engine_buffer_va reports an upper bound. The recording-frame number can differ by
+one between FlushWeights and IA; a cached mesh was also bound far later. These timestamps describe CPU recording.
+
+A runtime mesh-stream API must use proxy identity with the engine's stream layout and a scoped lifetime. GPU
+readability at the consumer, including the writer's ordering, queue and resource state, still needs a capture.
+
+Morph proxy lifecycle is available through mesh_proxy_subscribe_flags with RG_MPF_INCLUDE_MORPH. For those events
+mesh_hash identifies the .morphtarget resource, and morphed is 1. The hash filter applies to the resource path as for
+ordinary meshes. Created events run after the derived constructor; destroyed events invalidate the same handle before
+the callback. The hooks attach only for an opt-in subscription or the census. MorphProxyTest confirmed creation,
+chunk queries and invalidation in redgraph-2026-11-25-11-45-37.log with MeshProxyCensus off.
+
+
+### Scoped GPU snapshot (2.5, 2026-11-25)
+
+A client can register `mesh_proxy_stream_updates` on its own opt-in morph subscription. The host intersects the
+subscription with the live proxy handle. A producer marker counts only inside `FlushWeights`, after `RestoreBase`
+or the one-buffer `AddMorphTarget_Vertices` path queued a UAV barrier for that proxy's stream buffer. The hook uses
+the thread's recording context and direct command list. It verifies the output BufferRef, resource span and tracked
+UAV state after the producer returns. The byte length comes from the buffer handle's BufferDesc and must fit inside
+its backing resource. Then it flushes the engine's pending barriers and brackets the callback with
+`UAV -> COPY_SOURCE -> UAV` on the same list. The callback records the copy into client-owned storage, whose GPU
+completion and lifetime the client manages. Cached streams produce no callback without a new producer marker.
+
+`MorphStreamTest` read 262,144 bytes from a 1,214,032-byte morph output on female V's head, first on proxy 4107
+(recorded frame 32619, completed host fence 32622) and again after replacement by proxy 4130 (32862 / 32865).
+Both copies had offset 0 and FNV-1a hash `e36ae54632fad95c`. This ran with the census off, in
+`redgraph-2026-11-25-15-23-44.log`. The 15:32:09 run also read the full 250,816-byte stream on three successive two-chunk proxies. Every read
+had offset 0 and FNV-1a hash `be8cf8dec053375f`. The deployed test captures once per proxy. A later self-test
+build saves the sampled bytes after the direct-queue fence, up to three distinct frames per proxy and twelve
+snapshots total. That build is awaiting deployment. Multiple updates on one live handle still need validation.

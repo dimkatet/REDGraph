@@ -276,6 +276,26 @@ void* engine_buffer(uint32_t id, uint64_t* bytes) {
   return res;
 }
 
+bool engine_buffer_span(uint32_t id, ID3D12Resource** resource, uint64_t* offset, uint64_t* bytes) {
+  uint64_t remaining = 0;
+  const auto va = engine_buffer_va(id, &remaining);
+  if (!va) return false;
+  auto* res = static_cast<ID3D12Resource*>(engine_buffer(id, nullptr));
+  const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+  if (!res || !dev) return false;
+  const uint8_t* h = dev + kBufContainer + kTexHandles + size_t(id - 1) * kTexStride;
+  const uint64_t size = rd<uint32_t>(h, kBufByteSize);
+  const uint64_t base = res->GetGPUVirtualAddress();
+  const auto desc = res->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || !size || size > remaining || va < base ||
+      va - base >= desc.Width || size > desc.Width - (va - base))
+    return false;
+  *resource = res;
+  *offset = va - base;
+  *bytes = size;
+  return true;
+}
+
 uint64_t engine_buffer_va(uint32_t id, uint64_t* bytes) {
   if (bytes) *bytes = 0;
   if (id == 0 || id > kTexSlots) return 0;
