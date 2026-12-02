@@ -50,6 +50,10 @@
 
 #include "core/clients.hpp"
 #include "core/engine_231.hpp"
+#include "core/fg_rebind.hpp"
+#ifdef RG_FSR_TRACE
+#include "core/fsr_trace.hpp"
+#endif
 #include "core/ab.hpp"
 #include "core/gpu_timing.hpp"
 #include "core/internal.hpp"
@@ -269,17 +273,27 @@ void run_fn(const char* name, rg_node_fn fn, void* user, const uint8_t* ctx, std
   uint32_t view;
   std::memcpy(&view, ctx + kNodeCtxView, 4);
   const rg_node_info info{0, (ctx[kNodeCtxFlags] & 1) ? 0u : (view & 0xff), cl};
+#ifdef RG_FSR_TRACE
+  fsr_trace::client_event("ApplyDLSS client enter", cl);
+#endif
   uint32_t touched;
   {
     prof::Client client("node fn", name);
     clients::Running running(reinterpret_cast<const void*>(fn));
     touched = fn(user, &info);
   }
+#ifdef RG_FSR_TRACE
+  fsr_trace::client_event("ApplyDLSS client leave", cl, touched);
+#endif
   if (!(touched & RG_PASS_TOUCHED_STATE)) return;
   g_restore(cl);
   *reinterpret_cast<void**>(lctx + kCtxPso) = nullptr;  // the PSO on the list is ours: the next draw/dispatch re-sets
   lctx[kCtxComputeDirty] = 1;                           // both PSO states re-resolved, as passes.cpp does
   lctx[kCtxGraphicsDirty] = 1;
+  fg_rebind::client_restored(lctx, cl);
+#ifdef RG_FSR_TRACE
+  fsr_trace::client_restored(cl, touched);
+#endif
   restores.fetch_add(1, std::memory_order_relaxed);
 }
 

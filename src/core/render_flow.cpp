@@ -29,8 +29,12 @@
 #include "core/ab.hpp"
 #include "core/clients.hpp"
 #include "core/engine_231.hpp"
+#include "core/fg_rebind.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
+#ifdef RG_FSR_TRACE
+#include "core/fsr_trace.hpp"
+#endif
 
 namespace core::render_flow {
 namespace {
@@ -243,6 +247,9 @@ void d_process(const void* node, const void* ctx, void* builder) {
   const uint8_t* prev_ctx = t_ctx;
   t_node = node;
   t_ctx = static_cast<const uint8_t*>(ctx);
+#ifdef RG_FSR_TRACE
+  fsr_trace::txaa_enter(node, ctx);
+#endif
   {
     prof::Pause engine;
     g_orig(node, ctx, builder);
@@ -345,6 +352,7 @@ bool attach() {
   g_restore_state = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_attached = attach_hook(kNodeProcess, kGroupProcessRet, reinterpret_cast<void*>(&d_process),
                            reinterpret_cast<void**>(&g_orig), "CRenderNodeBase::Process");
+  if (g_attached) fg_rebind::attach();
   if (g_attached)
     g_job_attached = attach_hook(kDispatcherRunJob, kJobRunJobRet, reinterpret_cast<void*>(&d_runjob),
                                  reinterpret_cast<void**>(&g_orig_runjob), "job::Dispatcher::RunJob");
@@ -369,6 +377,7 @@ bool attach() {
 }
 
 void detach() {
+  fg_rebind::detach();
   if (g_req_attached) detach_hook(kFlowHandleRequest);
   g_req_attached = false;
   if (g_job_attached) detach_hook(kDispatcherRunJob);  // records still in flight finish through the thunk
@@ -447,6 +456,9 @@ uint32_t gpu_descriptors(uint32_t count, rg_descriptors* out) {
     g_desc_fails.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
+#ifdef RG_FSR_TRACE
+  fsr_trace::descriptors(cl, !bound, r.offset);
+#endif
   if (bound) {
     g_restore_state(cl);  // the engine's root signatures, heaps and static tables
   } else {

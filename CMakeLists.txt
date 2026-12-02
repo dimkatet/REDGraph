@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.20)
 # The release version (the DLL's RED4ext version, the log, the SDK package). The API version is RG_HOST_API_VERSION in
 # include/rg_host.h and changes only with the ABI.
-project(REDGraph VERSION 0.7.2 LANGUAGES CXX)
+project(REDGraph VERSION 0.7.3 LANGUAGES CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cyberpunk 2077 is 64-bit only; configure with a 64-bit generator (-A x64)")
@@ -23,6 +23,7 @@ endif()
 option(RG_BUILD_SELFTEST "Build REDGraphSelfTest.dll (the host's tests, a client plugin)" ON)
 option(RG_BUILD_EXAMPLE "Build REDGraphExampleClient.dll (the SDK's smallest client)" ${rg_top})
 option(RG_NATIVE_HOST "The host's engine hooks; OFF compiles them out (only for a bisect)" ON)
+option(RG_FSR_TRACE "Trace the render command-list handoff around FSR frame generation" OFF)
 set(RG_RED4EXT_SDK_DIR "" CACHE PATH "RED4ext.SDK checkout (empty = fetch the pinned commit)")
 # The self-test's game-derived blobs (docs/internals.md "Self-tests"): built from the installed game, never committed.
 set(RG_GAME_DIR "$ENV{RG_GAME_DIR}" CACHE PATH "Cyberpunk 2077 install (holds bin/ and engine/), for the self-test blobs")
@@ -103,6 +104,7 @@ add_library(redgraph SHARED
   src/core/shader_reload.cpp
   src/core/readback.cpp
   src/core/render_flow.cpp
+  src/core/fg_rebind.cpp
   src/core/render_nodes.cpp
   src/core/engine_blocks.cpp
   src/core/engine_blocks.hpp
@@ -130,6 +132,10 @@ if(MSVC)
   target_link_libraries(redgraph PRIVATE delayimp)
 endif()
 set_target_properties(redgraph PROPERTIES PREFIX "" OUTPUT_NAME "REDGraph" SUFFIX ".dll")
+if(RG_FSR_TRACE)
+  target_sources(redgraph PRIVATE src/core/fsr_trace.cpp src/core/fsr_trace.hpp)
+  target_compile_definitions(redgraph PRIVATE RG_FSR_TRACE)
+endif()
 
 # ---- the self-tests, a client plugin (selftest/selftest.hpp): REDGraphSelfTest.dll + REDGraphSelfTest.ini ----
 if(RG_BUILD_SELFTEST)

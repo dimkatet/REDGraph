@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3
+
+- Fixed a crash reported with Showerpunk when FSR 3 Frame Generation was enabled, including when using XeSS upscaling.
+  REDGraph restores the engine's D3D12 command-list state after frame generation prepares a frame on the same command
+  list as a client render pass, including when the engine reuses its descriptor heap.
+
 ## 0.7.2
 
 - For mod developers: `RG_MPF_INCLUDE_MORPH`, `RG_MPF_MORPH_INDEX_DATA`, and `mesh_proxy_stream_updates(sub, fn, user)`

@@ -5,6 +5,9 @@
 #include <intrin.h>
 
 #include "core/engine_231.hpp"
+#ifdef RG_FSR_TRACE
+#include "core/fsr_trace.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -207,12 +210,18 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
         static_cast<unsigned long long>(ctx.Rdx), static_cast<unsigned long long>(ctx.R8),
         static_cast<unsigned long long>(ctx.R9), static_cast<unsigned long long>(ctx.Rax));
 
+#ifdef RG_FSR_TRACE
+  bool fsr_bind_fault = false;
+#endif
   if (code != EXCEPTION_STACK_OVERFLOW) {  // no stack left to unwind on
     // The walk reads the stack, so it stays inside this thread's stack: a smashed RSP would fault in here.
     ULONG_PTR lo = 0, hi = 0;
     GetCurrentThreadStackLimits(&lo, &hi);
     CONTEXT c = ctx;
     for (int i = 0; i < kMaxFrames && c.Rip && c.Rsp >= lo && c.Rsp + 8 <= hi; ++i) {
+#ifdef RG_FSR_TRACE
+      fsr_bind_fault |= core::fsr_trace::is_bind_fault_frame(c.Rip);
+#endif
       describe(c.Rip, where, sizeof(where));
       linef("[crash]   #%02d %s", i, where);
       DWORD64 image_base = 0;
@@ -227,6 +236,9 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
       RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, c.Rip, fn, &c, &handler_data, &establisher, nullptr);
     }
   }
+#ifdef RG_FSR_TRACE
+  if (fsr_bind_fault && code == EXCEPTION_ACCESS_VIOLATION) core::fsr_trace::dump_on_crash();
+#endif
   // A CPU crash is often the aftermath of a GPU one (the engine dereferences what a removed device never wrote).
   check_device("the crash above");
   return EXCEPTION_CONTINUE_SEARCH;
