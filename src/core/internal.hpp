@@ -35,6 +35,11 @@ bool attach_hook(uintptr_t rva, uintptr_t ret_rva, void* detour, void** orig, co
 // The same for a function with no direct caller (a virtual): checked by its first n bytes instead.
 bool attach_hook_head(uintptr_t rva, const uint8_t* head, size_t n, void* detour, void** orig, const char* what);
 void detach_hook(uintptr_t rva);
+// 2.51 inlined GpuApi helpers
+uint8_t* get_ctx();
+void flush_pending_barriers(void* ctx);
+void ensure_compute_root_sig(uint8_t* ctx, bool rt = false);
+ID3D12Resource* get_d3d_buffer(const void* ref);
 // M4c: the device_ready callbacks - fired once, from pso's first Create detour.
 bool device_ready_wanted();
 void fire_device_ready();
@@ -316,7 +321,7 @@ void flow_stats(rg_handle h, rg_flow_stats* out);
 // raw in the real run in place of the node - the same sequence the engine's index matching expects.
 struct FlowRecord {
   static constexpr uint32_t kMax = 512;
-  static constexpr uint32_t kSize = 0x30;  // e231::kFlowRequestSize
+  static constexpr uint32_t kSize = 0x30;  // rva::kFlowRequestSize
   uint32_t n;
   bool overflow;
   uint8_t thread[kMax];

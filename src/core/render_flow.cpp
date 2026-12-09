@@ -28,7 +28,7 @@
 
 #include "core/ab.hpp"
 #include "core/clients.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/fg_rebind.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
@@ -39,7 +39,7 @@
 namespace core::render_flow {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 using Process_t = void (*)(const void* node, const void* ctx, void* builder);
 using GetResource_t = uint32_t* (*)(const void* data, uint32_t* out, const uint32_t* tag, uint8_t thread, bool b);
@@ -345,9 +345,9 @@ bool attach() {
   if (!g_want.load()) return false;
   g_get_resource = reinterpret_cast<GetResource_t>(g_base + kFlowGetTexture);
   g_handle_request = reinterpret_cast<HandleRequest_t>(g_base + kFlowHandleRequest);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = reinterpret_cast<GetCtx_t>(&get_ctx);
   g_transition = reinterpret_cast<Transition_t>(g_base + kTransitionTexture);
-  g_flush = reinterpret_cast<Flush_t>(g_base + kFlushPendingBarriers);
+  g_flush = &flush_pending_barriers;
   g_allocate_range = reinterpret_cast<AllocateRange_t>(g_base + kAllocateRange);
   g_restore_state = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_attached = attach_hook(kNodeProcess, kGroupProcessRet, reinterpret_cast<void*>(&d_process),

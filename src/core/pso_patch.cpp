@@ -31,7 +31,7 @@
 
 #include <RED4ext/CName.hpp>
 
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/clients.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
@@ -42,7 +42,7 @@
 namespace core::pso {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 static_assert(sizeof(D3D12_COMPUTE_PIPELINE_STATE_DESC) == 0x38, "ComputePSO desc ends at state+0x50 (key word)");
 static_assert(sizeof(D3D12_GRAPHICS_PIPELINE_STATE_DESC) == 0x290, "GraphicsPSO desc ends at state+0x2a8 (key words)");
@@ -276,9 +276,14 @@ void sweep_locked() {
   }
 }
 
-using CreatePSO_t = ID3D12PipelineState* (*)(void* state);
+constexpr uintptr_t kSetupForDispatch = 0x38fcc20;
+constexpr uintptr_t kCrscSetupForDispatchRet = 0x35b062d;
+constexpr uintptr_t kSetupForDraw = 0x38fc920;
+using SetupDispatch_t = bool (*)(uint8_t* ctx);
+using SetupDraw_t = bool (*)(uint8_t* ctx, int32_t prim_type);
 using SubCacheCreate_t = void** (*)(void* self, void** out, void* a3, uint64_t a4, uint64_t key, const void* desc);
-CreatePSO_t g_orig_cs_bind = nullptr, g_orig_gfx_bind = nullptr;
+SetupDispatch_t g_orig_cs_bind = nullptr;
+SetupDraw_t g_orig_gfx_bind = nullptr;
 SubCacheCreate_t g_orig_cs_create = nullptr, g_orig_gfx_create = nullptr;
 bool g_attached[2] = {false, false};
 bool g_want[2] = {false, false};  // which pipe kinds some registration targets (set at attach)
@@ -851,8 +856,25 @@ ID3D12PipelineState* swap(Pipe pipe, const void* state, ID3D12PipelineState* eng
   }
   return out;
 }
-ID3D12PipelineState* d_cs_bind(void* state) { return swap(kCompute, state, g_orig_cs_bind(state)); }
-ID3D12PipelineState* d_gfx_bind(void* state) { return swap(kGraphics, state, g_orig_gfx_bind(state)); }
+bool apply_swap(Pipe pipe, uint8_t* ctx, uintptr_t state_off) {
+  auto* engine = *reinterpret_cast<ID3D12PipelineState**>(ctx + state_off + 8);
+  ID3D12PipelineState* out = swap(pipe, ctx + state_off, engine);
+  if (!out) return false;
+  if (out != engine) {
+    auto** bound = reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso);
+    if (*bound != out) {
+      auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList);
+      if (cl) cl->SetPipelineState(out);
+      *bound = out;
+    }
+  }
+  return true;
+}
+
+bool d_cs_bind(uint8_t* ctx) { return g_orig_cs_bind(ctx) && apply_swap(kCompute, ctx, kCtxComputeState); }
+bool d_gfx_bind(uint8_t* ctx, int32_t prim_type) {
+  return g_orig_gfx_bind(ctx, prim_type) && apply_swap(kGraphics, ctx, kCtxGraphicsState);
+}
 
 Patch* patch_of(rg_handle h) {
   return h > 0 && static_cast<uint32_t>(h) <= g_np.load(std::memory_order_acquire) ? &g_p[h - 1] : nullptr;
@@ -1022,10 +1044,10 @@ bool attach() {
        reinterpret_cast<void**>(&g_orig_cs_create), "PSOSubCache<compute>::Create"},
       {kGraphics, kGraphicsSubCacheCreate, kGraphicsCompileRet, reinterpret_cast<void*>(&d_gfx_create),
        reinterpret_cast<void**>(&g_orig_gfx_create), "PSOSubCache<graphics>::Create"},
-      {kCompute, kComputeCreatePSO, kSetupForDispatchRet, reinterpret_cast<void*>(&d_cs_bind),
-       reinterpret_cast<void**>(&g_orig_cs_bind), "ComputePSO::CreatePSO"},
-      {kGraphics, kGraphicsCreatePSO, kSetupForDrawRet, reinterpret_cast<void*>(&d_gfx_bind),
-       reinterpret_cast<void**>(&g_orig_gfx_bind), "GraphicsPSO::CreatePSO"},
+      {kCompute, kSetupForDispatch, kCrscSetupForDispatchRet, reinterpret_cast<void*>(&d_cs_bind),
+       reinterpret_cast<void**>(&g_orig_cs_bind), "GpuApi::SetupForDispatch"},
+      {kGraphics, kSetupForDraw, kDrawIndexedPrimitiveRet, reinterpret_cast<void*>(&d_gfx_bind),
+       reinterpret_cast<void**>(&g_orig_gfx_bind), "GpuApi::SetupForDraw"},
   };
   size_t done = 0;
   for (; done < sizeof(hooks) / sizeof(hooks[0]); ++done) {
@@ -1050,8 +1072,8 @@ bool attach() {
 }
 
 void detach() {
-  if (g_attached[kCompute]) detach_hook(kComputeCreatePSO), detach_hook(kComputeSubCacheCreate);
-  if (g_attached[kGraphics]) detach_hook(kGraphicsCreatePSO), detach_hook(kGraphicsSubCacheCreate);
+  if (g_attached[kCompute]) detach_hook(kSetupForDispatch), detach_hook(kComputeSubCacheCreate);
+  if (g_attached[kGraphics]) detach_hook(kSetupForDraw), detach_hook(kGraphicsSubCacheCreate);
   g_attached[kCompute] = g_attached[kGraphics] = false;
 }
 
@@ -1203,7 +1225,7 @@ uint32_t draw_bound(const uint8_t* ctx, ID3D12PipelineState** engine, ID3D12Pipe
   if (!b.subs || b.ctx != ctx || !ctx) return 0;
   // The PSO on the list is still the one bound for this thread's last graphics bind, and the draw was not skipped (a
   // NULL PSO - still compiling, a debug skip - leaves the graphics-dirty byte set and records nothing).
-  if (*reinterpret_cast<ID3D12PipelineState* const*>(ctx + e231::kCtxPso) != b.bound || ctx[e231::kCtxGraphicsDirty]) return 0;
+  if (*reinterpret_cast<ID3D12PipelineState* const*>(ctx + rva::kCtxPso) != b.bound || ctx[rva::kCtxGraphicsDirty]) return 0;
   *engine = b.engine;
   *bound = b.bound;
   return b.subs;

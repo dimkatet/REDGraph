@@ -4,7 +4,7 @@
 #include <d3d12.h>
 #include <intrin.h>
 
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #ifdef RG_FSR_TRACE
 #include "core/fsr_trace.hpp"
 #endif
@@ -36,7 +36,7 @@ std::atomic<ExtraDump> g_extra{nullptr};
 constexpr DWORD kWatchMs = 500;
 HANDLE g_watch_stop = nullptr;
 HANDLE g_watch_thread = nullptr;
-// The engine's GPU-crash path (e231::kGpuCrashReport): its fatal error ends the process within the watchdog's period.
+// The engine's GPU-crash path (rva::kGpuCrashReport): its fatal error ends the process within the watchdog's period.
 using GpuCrashReportFn = void (*)(bool);
 GpuCrashReportFn g_orig_gpu_crash = nullptr;
 bool g_gpu_crash_hooked = false;
@@ -306,12 +306,12 @@ void set_device(void* device) {
 
 void attach_engine() {
   if (g_gpu_crash_hooked || g_sdk == nullptr) return;
-  using core::e231::call_site_ok;
+  using core::rva::call_site_ok;
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-  const bool sites = call_site_ok(base, core::e231::kPresentCrashReportRet, core::e231::kGpuCrashReport) &&
-                     call_site_ok(base, core::e231::kCheckHrCrashReportRet, core::e231::kGpuCrashReport);
+  const bool sites = call_site_ok(base, core::rva::kPresentCrashReportRet, core::rva::kGpuCrashReport) &&
+                     call_site_ok(base, core::rva::kCheckHrCrashReportRet, core::rva::kGpuCrashReport);
   g_gpu_crash_hooked =
-      sites && g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + core::e231::kGpuCrashReport),
+      sites && g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + core::rva::kGpuCrashReport),
                                       reinterpret_cast<void*>(&d_gpu_crash_report),
                                       reinterpret_cast<void**>(&g_orig_gpu_crash));
   g_sdk->logger->InfoF(g_handle, "crash log: the engine's GPU crash report %s",
@@ -323,7 +323,7 @@ void attach_engine() {
 void close() {
   if (g_gpu_crash_hooked) {
     g_sdk->hooking->Detach(g_handle, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) +
-                                                            core::e231::kGpuCrashReport));
+                                                            core::rva::kGpuCrashReport));
     g_gpu_crash_hooked = false;
   }
   bool watch_done = true;

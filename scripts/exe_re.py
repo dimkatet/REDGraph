@@ -11,8 +11,8 @@ one of its vtable slots (a guess - the register may hold another interface). Sym
 linker folded identical functions (COMDAT): `RegexMatcher::Find+0x34` was really the state-object creator. Trust
 the code, not a name that does not fit it.
 
-Needs `capstone`, `pefile`, `numpy`; the game install in the environment variable RG_GAME_DIR (the folder holding
-bin/x64/Cyberpunk2077.exe); a clone of cp2077-symbols (https://codeberg.org/bartmoss/cp2077-symbols, `git clone
+Needs `capstone`, `pefile`, `numpy`; set CP2077_EXE for a backed-up executable or RG_GAME_DIR for the game install
+(the folder holding bin/x64/Cyberpunk2077.exe); a clone of cp2077-symbols (https://codeberg.org/bartmoss/cp2077-symbols, `git clone
 --depth 1`) in CP2077_SYMBOLS_DIR.
 """
 import bisect
@@ -28,9 +28,10 @@ import pefile
 
 
 SYMBOLS_DIR = os.environ.get("CP2077_SYMBOLS_DIR") or sys.exit("set CP2077_SYMBOLS_DIR to a cp2077-symbols clone")
-GAME = os.environ.get("RG_GAME_DIR") or sys.exit("set RG_GAME_DIR to the Cyberpunk 2077 install")
-
-EXE = os.path.join(GAME, "bin", "x64", "Cyberpunk2077.exe")
+EXE = os.environ.get("CP2077_EXE")
+if not EXE:
+    GAME = os.environ.get("RG_GAME_DIR") or sys.exit("set CP2077_EXE or RG_GAME_DIR")
+    EXE = os.path.join(GAME, "bin", "x64", "Cyberpunk2077.exe")
 pe = pefile.PE(EXE, fast_load=True)
 IB = pe.OPTIONAL_HEADER.ImageBase
 img = pe.get_memory_mapped_image()

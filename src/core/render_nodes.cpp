@@ -49,7 +49,7 @@
 #include <RED4ext/CNamePool.hpp>
 
 #include "core/clients.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/fg_rebind.hpp"
 #ifdef RG_FSR_TRACE
 #include "core/fsr_trace.hpp"
@@ -62,7 +62,7 @@
 namespace core::render_nodes {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 using Register_t = uint32_t (*)(void* factory, uint32_t group, const void* params);
 using Alloc_t = void* (*)(uint32_t size);
@@ -650,7 +650,7 @@ uint32_t class_count() { return g_nvt.load(std::memory_order_acquire); }
 bool attach() {
   if (!needed()) return false;
   g_alloc = reinterpret_cast<Alloc_t>(g_base + kGraphPoolAlloc);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = &get_ctx;
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_bind_cl = reinterpret_cast<BindCmdList_t>(g_base + kBindCommandList);
   // Our vtable: the template node's, with our dtor / Execute / GetName.

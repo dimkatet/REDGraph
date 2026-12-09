@@ -18,13 +18,13 @@
 #include <mutex>
 
 #include "core/clients.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/internal.hpp"
 
 namespace core::gpu_timing {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 constexpr uint32_t kRing = 8;      // frames between recording a slot and reading it
 constexpr uint32_t kPairs = 4096;  // pairs per frame (a draw companion is timed per draw; a node per execution)

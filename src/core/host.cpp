@@ -18,7 +18,7 @@
 #include "core/ab.hpp"
 #include "core/gpu_timing.hpp"
 #include "core/crash_log.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
 
@@ -78,8 +78,8 @@ uint32_t api_shader_claimed(const uint8_t* hash16) { return pso::claimed(hash16)
 
 // M4c: the engine's device and the device_ready callbacks.
 void* api_device() {
-  const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + e231::kDeviceData);
-  auto* engine_dev = data ? *reinterpret_cast<IUnknown* const*>(data + e231::kDeviceInData) : nullptr;
+  const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
+  auto* engine_dev = data ? *reinterpret_cast<IUnknown* const*>(data + rva::kDeviceInData) : nullptr;
   ID3D12Device* dev = nullptr;
   if (!engine_dev || FAILED(engine_dev->QueryInterface(IID_PPV_ARGS(&dev)))) return nullptr;
   dev->Release();  // the engine holds it for the process lifetime
@@ -623,7 +623,7 @@ void fire_device_ready() {
 }
 
 bool attach_hook(uintptr_t rva, uintptr_t ret_rva, void* detour, void** orig, const char* what) {
-  if (!e231::call_site_ok(g_base, ret_rva, rva)) {
+  if (!rva::call_site_ok(g_base, ret_rva, rva)) {
     g_sdk->logger->WarnF(g_handle, "host: %s - the call site is not game 2.31's, NOT attached", what);
     return false;
   }
@@ -649,6 +649,46 @@ bool attach_hook_head(uintptr_t rva, const uint8_t* head, size_t n, void* detour
 
 void detach_hook(uintptr_t rva) { g_sdk->hooking->Detach(g_handle, reinterpret_cast<void*>(g_base + rva)); }
 
+uint8_t* get_ctx() {
+  auto* slot0 = *reinterpret_cast<uint8_t* const*>(__readgsqword(0x58));
+  return slot0 ? *reinterpret_cast<uint8_t* const*>(slot0 + 0x198) : nullptr;
+}
+
+void flush_pending_barriers(void* ctx) {
+  if (!ctx) return;
+  auto* c = static_cast<uint8_t*>(ctx);
+  auto& count = *reinterpret_cast<uint32_t*>(c + rva::kCtxPendingBarrierCount);
+  if (!count) return;
+  auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(c + rva::kCtxCmdList);
+  auto* bar = *reinterpret_cast<const D3D12_RESOURCE_BARRIER**>(c + rva::kCtxPendingBarriers);
+  if (cl && bar) cl->ResourceBarrier(count, bar);
+  count = 0;
+}
+
+void ensure_compute_root_sig(uint8_t* ctx, bool) {
+  if (!ctx) return;
+  auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
+  if (!dev) return;
+  auto* rs = *reinterpret_cast<ID3D12RootSignature* const*>(dev + rva::kComputeRootSigInData);
+  auto** cached = reinterpret_cast<ID3D12RootSignature**>(ctx + rva::kCtxComputeRootSig);
+  if (*cached == rs) return;
+  auto* fr = *reinterpret_cast<void**>(ctx + rva::kCtxFrameRes);
+  if (fr) reinterpret_cast<void (*)(void*)>(g_base + rva::kFrameResRebind)(fr);
+  auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + rva::kCtxCmdList);
+  if (cl) cl->SetComputeRootSignature(rs);
+  *cached = rs;
+}
+
+ID3D12Resource* get_d3d_buffer(const void* ref) {
+  if (!ref) return nullptr;
+  const uint32_t id = *reinterpret_cast<const uint32_t*>(ref);
+  if (id - 1 > 0x7ffffffeu) return nullptr;
+  auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
+  if (!dev) return nullptr;
+  return *reinterpret_cast<ID3D12Resource* const*>(dev + rva::kBufContainer + 8 +
+                                                    static_cast<size_t>(id - 1) * rva::kBufferStride);
+}
+
 void open(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
   g_handle = handle;
   g_sdk = sdk;
@@ -660,7 +700,7 @@ void arm() {
   // [dev] a flag file d3d12_debug next to REDGraph.dll: the D3D12 debug layer (the game's Agility SDK ships it) - slow,
   // for reading why an RT state object with a client's library / hit group was refused; never in a release
   if (flag_file(L"d3d12_debug")) rtlib::debug_layer();
-  g_init_hooked = attach_hook(e231::kGpuInitDevice, e231::kGpuInitDeviceRet, reinterpret_cast<void*>(&d_init_device),
+  g_init_hooked = attach_hook(rva::kGpuInitDevice, rva::kGpuInitDeviceRet, reinterpret_cast<void*>(&d_init_device),
                               reinterpret_cast<void**>(&g_orig_init), "GpuApi::InitDevice (the registration window)");
   if (g_init_hooked) {
     g_sdk->logger->Info(g_handle, "host: registration OPEN until GpuApi::InitDevice - client plugins loaded after us "
@@ -739,7 +779,7 @@ void attach() {
 }
 
 void detach() {
-  if (g_init_hooked) detach_hook(e231::kGpuInitDevice);
+  if (g_init_hooked) detach_hook(rva::kGpuInitDevice);
   g_init_hooked = false;
   blas_census::detach();
   mesh_proxy::detach();

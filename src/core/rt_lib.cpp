@@ -41,7 +41,7 @@
 #include <vector>
 
 #include "core/bvh_probe.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/clients.hpp"
 #include "core/crash_log.hpp"
 #include "core/gpu_timing.hpp"
@@ -54,7 +54,7 @@
 namespace core::rtlib {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 struct BlobEntry {
   const uint8_t* ptr;
@@ -95,8 +95,11 @@ SRWLOCK g_at_lock = SRWLOCK_INIT;
 thread_local uint64_t t_baked = 0;  // create() -> d_create: what this creation baked / added
 
 // ADD: up to kMaxAdd libraries of ours next to the engine's in one creation, each exporting only its variants.
-using SubAdd_t = void (*)(uint8_t* arr, const D3D12_STATE_SUBOBJECT* sub);
-SubAdd_t g_orig_sub = nullptr;
+using CreateSO_t = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device5* dev, const D3D12_STATE_OBJECT_DESC* desc,
+                                              REFIID riid, void** ppSO);
+CreateSO_t g_orig_create_so = nullptr;
+void* g_create_so_target = nullptr;
+std::once_flag g_create_so_once;
 bool g_sub_attached = false;
 constexpr uint32_t kMaxAdd = 8, kMaxExports = 8;
 struct AddLib {
@@ -153,53 +156,87 @@ thread_local AddCtx t_add;
 uint32_t variant_exports(uint32_t lib, D3D12_EXPORT_DESC* out, uint32_t max);  // below, with the variants
 std::atomic<uint64_t> g_said_dup{0}, g_said_noswap{0};
 
-void append_hit_groups(uint8_t* arr);
-
-void d_sub(uint8_t* arr, const D3D12_STATE_SUBOBJECT* sub) {
-  AddCtx& c = t_add;
-  // Our hit groups go in after the ENGINE's last: its own subobject order stays as it was.
-  if (c.armed && c.seen && c.hg_wait && sub && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
-    g_orig_sub(arr, sub);
-    if (--c.hg_wait == 0) append_hit_groups(arr);
-    return;
-  }
-  const bool engine_lib = c.armed && !c.seen && sub && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
-  if (!engine_lib) {
-    g_orig_sub(arr, sub);
-    return;
-  }
-  c.seen = true;  // the engine's library (the creator's first): swapped for ours, or ours go in right after it
-  if (c.swap >= 0) {
-    const D3D12_STATE_SUBOBJECT ours = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.swap_desc};
-    g_orig_sub(arr, &ours);  // copies the 16 bytes
-    c.swapped = true;
-  } else {
-    g_orig_sub(arr, sub);
-  }
-  for (uint32_t i = 0; i < c.n; ++i) {
-    uint32_t count = 0;
-    std::memcpy(&count, arr + kSubobjectCount, 4);
-    if (count >= kSubobjectMax) break;  // the engine's array has no bounds check
-    const D3D12_STATE_SUBOBJECT ours = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.libs[i].desc};
-    g_orig_sub(arr, &ours);  // copies the 16 bytes
-    c.added |= 1u << i;
-  }
-  if (c.nhg && !c.hg_wait) append_hit_groups(arr);  // a collection without hit groups of its own
-}
-
-void append_hit_groups(uint8_t* arr) {
+void append_hit_groups(D3D12_STATE_SUBOBJECT* out, uint32_t& count, uint32_t max_count) {
   AddCtx& c = t_add;
   for (uint32_t i = 0; i < c.nhg; ++i) {
-    uint32_t count = 0;
-    std::memcpy(&count, arr + kSubobjectCount, 4);
-    if (count + 2 + c.reserve > kSubobjectMax) break;  // the creator's own appends after ours must still fit
+    if (count + 2 + c.reserve > max_count) break;
     HgAdd& a = c.hgs[i];
-    const D3D12_STATE_SUBOBJECT lib = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &a.lib};
-    const D3D12_STATE_SUBOBJECT group = {D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &a.desc};
-    g_orig_sub(arr, &lib);
-    g_orig_sub(arr, &group);
+    out[count++] = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &a.lib};
+    out[count++] = {D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &a.desc};
     c.hg_added |= 1u << i;
   }
+}
+
+HRESULT STDMETHODCALLTYPE d_create_so(ID3D12Device5* dev, const D3D12_STATE_OBJECT_DESC* desc,
+                                      REFIID riid, void** ppSO) {
+  AddCtx& c = t_add;
+  if (!c.armed || !desc || !desc->pSubobjects || desc->NumSubobjects == 0)
+    return g_orig_create_so(dev, desc, riid, ppSO);
+
+  constexpr uint32_t kMaxOut = 128;
+  D3D12_STATE_SUBOBJECT out_subs[kMaxOut];
+  D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION assoc_fix[kMaxOut];
+  uint32_t n_assoc = 0, out_n = 0;
+  uint32_t map_idx[kMaxOut]{};
+
+  for (uint32_t i = 0; i < desc->NumSubobjects && out_n < kMaxOut; ++i) {
+    const D3D12_STATE_SUBOBJECT* sub = &desc->pSubobjects[i];
+    map_idx[i] = out_n;
+    if (c.seen && c.hg_wait && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
+      out_subs[out_n++] = *sub;
+      if (--c.hg_wait == 0) append_hit_groups(out_subs, out_n, kMaxOut);
+      continue;
+    }
+    const bool engine_lib = !c.seen && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY;
+    if (!engine_lib) {
+      out_subs[out_n++] = *sub;
+      continue;
+    }
+    c.seen = true;
+    if (c.swap >= 0) {
+      out_subs[out_n++] = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.swap_desc};
+      c.swapped = true;
+    } else {
+      out_subs[out_n++] = *sub;
+    }
+    for (uint32_t k = 0; k < c.n && out_n < kMaxOut; ++k) {
+      out_subs[out_n++] = {D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.libs[k].desc};
+      c.added |= 1u << k;
+    }
+    if (c.nhg && !c.hg_wait) append_hit_groups(out_subs, out_n, kMaxOut);
+  }
+  for (uint32_t i = 0; i < out_n; ++i) {
+    if (out_subs[i].Type == D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION && out_subs[i].pDesc) {
+      const auto* a = static_cast<const D3D12_SUBOBJECT_TO_EXPORTS_ASSOCIATION*>(out_subs[i].pDesc);
+      if (a->pSubobjectToAssociate >= desc->pSubobjects &&
+          a->pSubobjectToAssociate < desc->pSubobjects + desc->NumSubobjects) {
+        const ptrdiff_t old_i = a->pSubobjectToAssociate - desc->pSubobjects;
+        assoc_fix[n_assoc] = *a;
+        assoc_fix[n_assoc].pSubobjectToAssociate = &out_subs[map_idx[old_i]];
+        out_subs[i].pDesc = &assoc_fix[n_assoc++];
+      }
+    }
+  }
+  const D3D12_STATE_OBJECT_DESC patched{desc->Type, out_n, out_subs};
+  return g_orig_create_so(dev, &patched, riid, ppSO);
+}
+
+void ensure_create_so_hook() {
+  std::call_once(g_create_so_once, [] {
+    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+    auto* eng_dev = data ? *reinterpret_cast<IUnknown* const*>(data + kDeviceInData) : nullptr;
+    if (!eng_dev) return;
+    ID3D12Device5* dev5 = nullptr;
+    if (FAILED(eng_dev->QueryInterface(IID_PPV_ARGS(&dev5))) || !dev5) return;
+    void* target = (*reinterpret_cast<void***>(dev5))[62];  // ID3D12Device5::CreateStateObject
+    dev5->Release();
+    if (g_sdk->hooking->Attach(g_handle, target, reinterpret_cast<void*>(&d_create_so),
+                               reinterpret_cast<void**>(&g_orig_create_so))) {
+      g_create_so_target = target;
+    } else {
+      g_sdk->logger->Warn(g_handle, "rt swap: ID3D12Device5::CreateStateObject hook failed");
+    }
+  });
 }
 
 // [dev] d3d12_debug: the runtime's errors of a failed creation (the debug layer's info queue) into the log.
@@ -421,7 +458,7 @@ BlobEntry* entry_of(uint32_t id);  // below (the GpuApi blob container); the reb
 //     the slot OWNS). The creator stores its own object without releasing the old one, so the old ID3D12StateObject (M
 //     of VRAM) leaked per rebuild - read the owner off the slot and release it once the creator replaced it.
 //   * the input is hand-built: the creator's shape is `{u32 blob; u32 pad; u32 vector of the LINKED COLLECTIONS at +8}`
-//     (kCposCollection's note, engine_231.hpp; a pipeline passes its collections there, a collection none). A zeroed
+//     (kCposCollection's note, engine_rva.hpp; a pipeline passes its collections there, a collection none). A zeroed
 //     vector is exactly a collection's, but the blob must really BE a collection - a pipeline-shaped blob would build a
 //     pipeline with no linked collections here. It is checked against the container entry first.
 uint32_t unlink_ours(const uint32_t* in, uint32_t n) {
@@ -878,6 +915,7 @@ void note_pipeline_options(const void* out, const uint32_t* in);  // below: the 
 
 bool d_create(void* out, const uint32_t* in) {
   t_baked = 0;
+  if (g_sub_attached) ensure_create_so_hook();
   lss_apply_once();  // LSS (RG_HIT_GROUP_LSS): the host's own NvAPI pipeline options, before the first state object
   forget_slot(out);  // `out` is the state-object slot DispatchRays reads (rt_entry): its cached identifiers go
   const bool ok = create(out, in);
@@ -1048,7 +1086,7 @@ uint32_t time_rays(uint32_t so, uint32_t group, ID3D12GraphicsCommandList** cl_o
   const uint8_t* entry = rt_entry(so, &id);
   const uint64_t libs = entry ? libs_at(entry) : 0;
   if (!libs) return 0;
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = get_ctx();
   if (!ctx) return 0;
   gpu_timing::Kind kind = gpu_timing::kRaysLib;
   unsigned long first = 0;
@@ -1144,7 +1182,7 @@ bool mark_create() {
 
 // The engine's list of the current thread as ID3D12GraphicsCommandList2 (WriteBufferImmediate); nullptr = none.
 ID3D12GraphicsCommandList2* mark_list() {
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = get_ctx();
   auto* cl = ctx ? *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList) : nullptr;
   ID3D12GraphicsCommandList2* cl2 = nullptr;
   if (cl && FAILED(cl->QueryInterface(IID_PPV_ARGS(&cl2)))) cl2 = nullptr;
@@ -2305,9 +2343,7 @@ bool attach() {
                    reinterpret_cast<void**>(&g_orig), "the state-object creator"))
     return false;
   g_attached = true;
-  if (g_n.load() || g_nhg.load())
-    g_sub_attached = attach_hook(kSubobjectAdd, kSubobjectAddLibRet, reinterpret_cast<void*>(&d_sub),
-                                 reinterpret_cast<void**>(&g_orig_sub), "the state-object creator's subobject append");
+  if (g_n.load() || g_nhg.load()) g_sub_attached = true;
   if (g_nhg.load())
     g_sdk->logger->InfoF(g_handle, "rt hit group: %u hit group(s) - %s", g_nhg.load(),
                          g_sub_attached ? "ADDED to the engine's collections by payload size" : "NOT used (hook failed)");
@@ -2336,7 +2372,8 @@ void detach() {
   }
   g_pso_attached = false;
   g_driver_pso = nullptr;
-  if (g_sub_attached) detach_hook(kSubobjectAdd);
+  if (g_create_so_target) g_sdk->hooking->Detach(g_handle, g_create_so_target);
+  g_create_so_target = nullptr;
   if (g_attached) detach_hook(kCreateStateObject);
   g_attached = g_sub_attached = false;
 }

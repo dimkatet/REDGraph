@@ -8,7 +8,7 @@
 #include <mutex>
 
 #include "core/ab.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/gpu_timing.hpp"
 #include "core/internal.hpp"
 
@@ -299,7 +299,7 @@ void attach_frames() {
     g_hooked = true;
     return;
   }
-  g_own_hook = attach_hook(e231::kGraphExecuteParallel, e231::kRenderFrameExecuteRet,
+  g_own_hook = attach_hook(rva::kGraphExecuteParallel, rva::kRenderFrameExecuteRet,
                            reinterpret_cast<void*>(&d_execute_parallel), reinterpret_cast<void**>(&g_orig),
                            "CRenderNodeGraph::ExecuteParallel (host profile frames)");
   g_hooked = g_own_hook;
@@ -308,7 +308,7 @@ void attach_frames() {
 
 void detach() {
   g_on.store(false);
-  if (g_own_hook) detach_hook(e231::kGraphExecuteParallel);
+  if (g_own_hook) detach_hook(rva::kGraphExecuteParallel);
   g_own_hook = false;
 }
 

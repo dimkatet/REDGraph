@@ -7,15 +7,15 @@
 #include <cstdint>
 #include <cstring>
 
-namespace core::e231 {
+namespace core::rva {
 
 // ---- PSO creation and bind (M1) ----
 // PSOSubCache<desc>::Create(self, ComPtr* out, base, u32, u32 key, const desc*) - every PSO of that kind the engine
 // makes, with the FULL desc (all stages' bytecode). Only caller: PSOSubCache::Compile.
-constexpr uintptr_t kComputeSubCacheCreate = 0x56fc90;
-constexpr uintptr_t kGraphicsSubCacheCreate = 0x571278;
-constexpr uintptr_t kComputeCompileRet = 0x570122;   // PSOSubCache<compute>::Compile -> Create
-constexpr uintptr_t kGraphicsCompileRet = 0x570c0a;  // PSOSubCache<graphics>::Compile -> Create
+constexpr uintptr_t kComputeSubCacheCreate = 0x39202b0;
+constexpr uintptr_t kGraphicsSubCacheCreate = 0x391f840;
+constexpr uintptr_t kComputeCompileRet = 0x3920029;   // PSOSubCache<compute>::Compile -> Create
+constexpr uintptr_t kGraphicsCompileRet = 0x391f5ad;  // PSOSubCache<graphics>::Compile -> Create
 // ComputePSO::CreatePSO / GraphicsPSO::CreatePSO(state) -> ID3D12PipelineState*; the bind funnel. The desc in `state`
 // carries NO bytecode at this point.
 constexpr uintptr_t kComputeCreatePSO = 0x3e3c70;
@@ -24,32 +24,32 @@ constexpr uintptr_t kSetupForDispatchRet = 0x3e39ca;  // GpuApi::SetupForDispatc
 constexpr uintptr_t kSetupForDrawRet = 0x3e3b6c;      // GpuApi::SetupForDraw -> GraphicsPSO::CreatePSO
 
 // ---- descriptor tables (M2, feasibility 0.11) ----
-constexpr uintptr_t kUpdateRootParams = 0x335c3c;  // SFrameResources::UpdateRootParams(fr, ctx, bool rays)
+constexpr uintptr_t kUpdateRootParams = 0x3921a70;  // SFrameResources::UpdateRootParams(fr, ctx, bool rays)
 constexpr uintptr_t kBindDescriptor = 0x336d3c;    // SFrameResources::BindDescriptor(fr, type, range, slot, h*, force)
-constexpr uintptr_t kSetupForDrawUrpRet = 0x3e3a80;  // GpuApi::SetupForDraw -> UpdateRootParams
+constexpr uintptr_t kSetupForDrawUrpRet = 0x38fc9d9;  // GpuApi::SetupForDraw -> UpdateRootParams
 constexpr uintptr_t kBindCbDescRet = 0x336c63;       // GpuApi::BindConstantBuffer -> BindDescriptor
 // The GpuApi device data and, inside it, the ID3D12Device the engine calls CopyDescriptors on - ReShade's proxy when
 // ReShade is loaded. Anything the ENGINE consumes (heaps, descriptors) must live on THAT device (docs/internals.md
 // "Core rules").
-constexpr uintptr_t kDeviceData = 0x3bcdca8;
+constexpr uintptr_t kDeviceData = 0x4fd3db8;
 constexpr uintptr_t kDeviceInData = 0x14104a8;
 constexpr uintptr_t kDirectQueueInData = 0x14104d0;  // ComPtr<ID3D12CommandQueue> (RED4ext.SDK GpuApi/DeviceData.hpp)
 // GpuApi::InitDevice(const DeviceParams&) - creates the device and the global root signatures; every RED4ext plugin's
 // Load has run before it (feasibility 0.1), no PSO / state object exists yet. The host's registration window closes
 // and its hooks attach at its entry (core::arm).
-constexpr uintptr_t kGpuInitDevice = 0x685fd8;
-constexpr uintptr_t kGpuInitDeviceRet = 0xae8c62;  // CRenderInterface::Init -> it
+constexpr uintptr_t kGpuInitDevice = 0x38df3e0;
+constexpr uintptr_t kGpuInitDeviceRet = 0x33caf55;  // CRenderInterface::Init -> it
 
 // GpuApi::GpuCrashReport(bool) - the engine's own GPU-crash path (breadcrumbs, Aftermath, then its fatal error
 // "Gpu Crash for unknown reasons!", gpuApiDX12Error.cpp:42), which ends the process before the crash log's 500 ms
 // watchdog sees the removed device. Two callers: Present on DXGI_ERROR_DEVICE_REMOVED / _RESET, and CheckHR_Internal.
-constexpr uintptr_t kGpuCrashReport = 0x2fa9e60;
-constexpr uintptr_t kPresentCrashReportRet = 0x5d981c;  // GpuApi::Present -> it
-constexpr uintptr_t kCheckHrCrashReportRet = 0x190b5ff;  // GpuApi::CheckHR_Internal -> it
+constexpr uintptr_t kGpuCrashReport = 0x390bc90;
+constexpr uintptr_t kPresentCrashReportRet = 0x38fc456;  // GpuApi::Present -> it
+constexpr uintptr_t kCheckHrCrashReportRet = 0x38dbc66;  // GpuApi::CheckHR_Internal -> it
 
 // ---- RT state objects (M3, feasibility 0.7 / 0.7b) ----
-constexpr uintptr_t kCreateStateObject = 0x782abc;   // bool(StateObjectData* out, const u32* blob id)
-constexpr uintptr_t kContainerCreateRet = 0x7817a6;  // ResourceContainer<StateObject>::Create -> it (the only caller)
+constexpr uintptr_t kCreateStateObject = 0x39033b0;   // bool(StateObjectData* out, const u32* blob id)
+constexpr uintptr_t kContainerCreateRet = 0x39039df;  // ResourceContainer<StateObject>::Create -> it (the only caller)
 constexpr uintptr_t kBlobContainer = 0xbdcb00;       // in the device data: entries {ptr, u32 size} at +0x18 + (id-1)*32
 constexpr uint32_t kCposMagic = 0x534f5043;          // "CPOS"
 // The creator's subobject append: (u8* arr, const D3D12_STATE_SUBOBJECT*) - arr = 64 x 16 B, count u32 at +0x400, no
@@ -69,7 +69,7 @@ constexpr uint32_t kCposCollection = 5, kCposExports = 6, kCposHitGroups = 7, kC
 // NvAPI_D3D12_SetCreatePipelineStateOptions (statically linked; interface 0x5c607a27): GpuApi::InitDevice calls it
 // once, {0x10008, flags 1 = ENABLE_OMM_SUPPORT}, only when OMM is on - and a non-zero return turns OMM off.
 constexpr uintptr_t kNvSetCreatePsoOptions = 0x91c0;
-constexpr uintptr_t kNvSetCreatePsoOptionsRet = 0x686ab1;  // GpuApi::InitDevice -> it
+constexpr uintptr_t kNvSetCreatePsoOptionsRet = 0x38e0435;  // GpuApi::InitDevice -> it
 
 // ---- command lists (M4, phase 4) ----
 constexpr uintptr_t kDispatchCompute = 0x3e3924;         // GpuApi::DispatchCompute(x, y, z, ComputeCuUsage)
@@ -91,22 +91,22 @@ constexpr uintptr_t kGetCommandListContext = 0x337230;   // thread-current Comma
 //     GetD3DBuffer(ctx + kCtxIndirectArgs), [ctx + kCtxIndirectOffset], NULL, 0)
 //   DrawSystemPrimitive / DrawSystemIndexedPrimitive_Impl - vertices uploaded for the draw, then DrawInstanced /
 //     DrawIndexedInstanced (UI / debug)
-constexpr uintptr_t kDrawIndexedPrimitive = 0x3359f0;
-constexpr uintptr_t kDrawIndexedPrimitiveRet = 0x33596b;  // CRenderGeometryBatcher::DrawMeshInstances -> it
+constexpr uintptr_t kDrawIndexedPrimitive = 0x38fd240;
+constexpr uintptr_t kDrawIndexedPrimitiveRet = 0x38fd294;  // CRenderGeometryBatcher::DrawMeshInstances -> it
 constexpr uintptr_t kDrawPrimitive = 0xc65334;
 constexpr uintptr_t kDrawPrimitiveRet = 0x3338ac;  // DrawSingle -> it
 constexpr uintptr_t kDrawPrimitiveNoBuffers = 0x3e8a2c;
 constexpr uintptr_t kDrawPrimitiveNoBuffersRet = 0x3e89a0;  // CMipmapGenerator::GenerateMipmaps_PS -> it
 constexpr uintptr_t kDrawIndexedIndirect = 0x342aa8;  // DrawIndexedPrimitiveIndirect
 constexpr uintptr_t kDrawIndexedIndirectRet = 0x342433;  // CRenderTerrainCellCollector::RenderAutoSpawnMeshes -> it
-constexpr uintptr_t kDrawIndirectNoBuffers = 0xd5434c;  // DrawPrimitiveIndirectNoBuffers
-constexpr uintptr_t kDrawIndirectNoBuffersRet = 0x7f2b59;  // CRenderNode_RenderVolumetricClouds::Execute -> it
+constexpr uintptr_t kDrawIndirectNoBuffers = 0x38fd2e0;  // DrawPrimitiveIndirectNoBuffers
+constexpr uintptr_t kDrawIndirectNoBuffersRet = 0x357aa66;  // CRenderNode_RenderVolumetricClouds::Execute -> it
 constexpr uintptr_t kDrawIndexedIndirectNoBuffers = 0x413a74;  // DrawIndexedPrimitiveIndirectNoBuffers
-constexpr uintptr_t kDrawIndexedIndirectNoBuffersRet = 0x228dae5;  // a helper of CRenderDistantLightBatcher::RenderLights -> it (tail jmp E9, 2.5)
-constexpr uintptr_t kDrawSystemPrimitive = 0x3e4588;
-constexpr uintptr_t kDrawSystemPrimitiveRet = 0x3e44e7;
-constexpr uintptr_t kDrawSystemIndexed = 0xa2046c;  // DrawSystemIndexedPrimitive_Impl
-constexpr uintptr_t kDrawSystemIndexedRet = 0xa2042f;
+constexpr uintptr_t kDrawIndexedIndirectNoBuffersRet = 0x384ba55;  // a helper of CRenderDistantLightBatcher::RenderLights -> it (tail jmp E9, 2.5)
+constexpr uintptr_t kDrawSystemPrimitive = 0x38fd3a0;
+constexpr uintptr_t kDrawSystemPrimitiveRet = 0x34dfd10;
+constexpr uintptr_t kDrawSystemIndexed = 0x38fd570;  // DrawSystemIndexedPrimitive_Impl
+constexpr uintptr_t kDrawSystemIndexedRet = 0x38fd8f5;
 // GpuApi::GetD3DBuffer(const BufferRef*) -> ID3D12Resource* (device data + (id-1) * 0xb0 + 0x5c0b08)
 constexpr uintptr_t kGetD3DBuffer = 0x342b1c;
 constexpr uintptr_t kCtxIndirectArgs = 0x6c;    // BufferRef of the indirect arguments (BindIndirectArgs)
@@ -114,28 +114,30 @@ constexpr uintptr_t kCtxIndirectOffset = 0x70;  // u32 byte offset into it
 constexpr uintptr_t kCmdSigDrawIndexed = 0x1410678;  // in the device data: ID3D12CommandSignature*, one indexed draw
 constexpr uintptr_t kCmdSigDraw = 0x1410670;         // ... one draw
 constexpr uintptr_t kCtxTopology = 0x628;  // u32 D3D_PRIMITIVE_TOPOLOGY set on the list (re-set when it differs)
-constexpr uintptr_t kRestoreState = 0x2fa5278;           // GpuApi::Hacks::RestoreState(cmdlist)
+constexpr uintptr_t kRestoreState = 0x38e32f0;           // GpuApi::Hacks::RestoreState(cmdlist)
 // What RestoreState does, in parts (2.5): ctx+0x3d8 / +0x3e0 = the graphics / compute root signature the context last
 // set; EnsureComputeRootSignature(ctx, bool rt) - when +0x3e0 is not the engine's compute one (device data + 0x1410640):
 // every root parameter dirty (SFrameResources), cache it, SetComputeRootSignature. RestoreState itself also sets the
 // GRAPHICS root signature and BindDescriptorHeaps - not for a COMPUTE list (the BLAS builds run on one).
 constexpr uintptr_t kCtxGraphicsRootSig = 0x3d8;
 constexpr uintptr_t kCtxComputeRootSig = 0x3e0;
+constexpr uintptr_t kComputeRootSigInData = 0x1410640;  // ID3D12RootSignature*
+constexpr uintptr_t kFrameResRebind = 0x39217c0;        // SFrameResources::Rebind(fr)
 constexpr uintptr_t kEnsureComputeRootSig = 0x3e3c18;
 // GpuApi::TransitionTexture(CommandListContext&, TextureRef, ResourceState, u32 subresource) - ResourceState IS a
 // D3D12_RESOURCE_STATES (CopyTextureData passes 0x400 = COPY_DEST), subresource -1 = all; the engine's state tracker
 // records it and queues the barrier. FlushPendingBarriers(CommandListContext&) records the queued barriers.
-constexpr uintptr_t kTransitionTexture = 0x337264;
+constexpr uintptr_t kTransitionTexture = 0x3902590;
 // DispatchRays(eRayTracingStateObject so, u32 a2 .. a8, BufferRef) - the ONE path of every RT node's Execute to
 // GpuApi::DispatchRays (its only caller): so -> a 24 B entry in the table at [kRtSoTable] + 0x4648 (+0 u32 the
 // state-object id) -> SetPipelineState1(the ID3D12StateObject at device data + kRtStateObjects + (id-1) * 0x38);
 // a5 * 64 = the raygen record's offset in the shader table, a2 / a3 the grid (DispatchRaysDesc +0x38 / +0x3c).
 // The render-mode config vars (ConfigVar<bool>, the value at +0x30 - CRenderInterface::LoadConfig writes it):
 // Config::cvPathTracing 0x1432f7e30, Config::cvRayTracingEnable 0x1432f7490.
-constexpr uintptr_t kCvPathTracingValue = 0x3914448;
-constexpr uintptr_t kCvRayTracingEnableValue = 0x3913aa8;
-constexpr uintptr_t kDispatchRays = 0x2ea2d68;
-constexpr uintptr_t kDispatchRaysRet = 0xe9c603;  // CRenderNode_RenderRayTracedGlobalShadow::Execute -> it
+constexpr uintptr_t kCvPathTracingValue = 0x4ce00f8;
+constexpr uintptr_t kCvRayTracingEnableValue = 0x4cdf610;
+constexpr uintptr_t kDispatchRays = 0x3559b40;
+constexpr uintptr_t kDispatchRaysRet = 0x35611bb;  // CRenderNode_RenderRayTracedGlobalShadow::Execute -> it
 // GpuApi::GetShaderGroupIdentifier(u32 state-object id, u32 group) -> const void* (32 B): the entry's
 // ID3D12StateObjectProperties (+0x8) ->GetShaderIdentifier(names[group]) - names = the entry's DynArray at +0x10,
 // 16 B elements, the wchar_t* name at +8. GpuApi::DispatchRays calls it for the RAYGEN record of every dispatch
@@ -145,7 +147,7 @@ constexpr uintptr_t kGpuDispatchRaysGsgiRet = 0x2fa6ee2;  // GpuApi::DispatchRay
 constexpr uintptr_t kRtEntryProps = 0x08;
 constexpr uintptr_t kRtEntryNames = 0x10;
 constexpr uintptr_t kRtEntryNameCount = 0x1c;  // DynArray size
-constexpr uintptr_t kRtSoTable = 0x3bbcae8;       // a pointer; the entry array at +0x4648
+constexpr uintptr_t kRtSoTable = 0x4fc2be0;       // a pointer; the entry array at +0x4648
 constexpr uintptr_t kRtSoTableArray = 0x4648;
 constexpr size_t kRtSoEntry = 24;
 constexpr uintptr_t kRtStateObjects = 0x1406c58;  // in the device data: the state-object container's entries
@@ -163,8 +165,8 @@ struct CodePatchSite {
   uint32_t size, imm;
 };
 constexpr CodePatchSite kGfxRootSigFlags[2] = {
-    {0x108c854, {0x48, 0xC7, 0x45, 0xF0, 0x01, 0x00, 0x00, 0x00}, 8, 4},
-    {0x2fa4e6d, {0xC7, 0x45, 0xF8, 0x01, 0x00, 0x00, 0x00}, 7, 3},
+    {0x38e92b7, {0x48, 0xC7, 0x45, 0xF0, 0x01, 0x00, 0x00, 0x00}, 8, 4},
+    {0x38f8391, {0xC7, 0x45, 0xF8, 0x01, 0x00, 0x00, 0x00}, 7, 3},
 };
 // Acceleration-structure builds (markers, 0.3.2). The BLAS batch builder (the symbols call it
 // BindAccelerationStructure+0x104 - a folded name) records per BLAS either the statically linked
@@ -172,10 +174,10 @@ constexpr CodePatchSite kGfxRootSigFlags[2] = {
 // (range {begin, end} of 32 B BLAS entries, geometry table, BufferRef). GpuApi::BuildTopLevelAccelerationStructure(
 // u32 dest AS, u32 instance count, BufferRef instances, u32, BufferRef scratch, u32 scratch offset): InstanceDescs =
 // the instance buffer's VA with NO offset, and 0 when the ref is invalid ((id - 1) > 0x7ffffffe) - the count is kept.
-constexpr uintptr_t kBuildBlasBatch = 0x2fa74c8;
-constexpr uintptr_t kBuildBlasBatchRet = 0x2fa74c0;  // its thunk -> it
+constexpr uintptr_t kBuildBlasBatch = 0x3905be0;
+constexpr uintptr_t kBuildBlasBatchRet = 0x3490cb4;  // its thunk -> it
 constexpr uintptr_t kNvBuildAsEx = 0x9430;
-constexpr uintptr_t kNvBuildAsExRet = 0x2fa77b0;     // the BLAS batch builder -> it
+constexpr uintptr_t kNvBuildAsExRet = 0x3905f34;     // the BLAS batch builder -> it
 // CRenderMesh::EvaluatePositions(this, const SRenderNodeImplContext&, const CRenderProxy_Mesh*, char lod, u32 chunk,
 // BufferRef pool, u32 pool offset, UpdateContext&) - writes one chunk's deform pool slot with the m_computeSkinning_*
 // CS its vertex factory / material picks (the BLAS census). Callers: AddProxies (x2, a BLAS's birth) and the update
@@ -186,33 +188,33 @@ constexpr uintptr_t kNvBuildAsExRet = 0x2fa77b0;     // the BLAS batch builder -
 // RenderProxyMeshComponentInitData&) - the garment component's calls it too; ent::MeshComponent::SetupRenderProxy(
 // this, bool, RenderProxyMeshComponentInitData&) - the init data THIRD; CRenderProxy_Mesh::CRenderProxy_Mesh(const
 // RenderProxyInitInfo&) (CreateProxy, and the morph target proxy's ctor).
-constexpr uintptr_t kSkinnedSetupRenderProxy = 0x4b2d80;
-constexpr uintptr_t kSkinnedSetupRenderProxyRet = 0x715187;  // SkinnedMeshComponent::CreateRenderingProxy -> it
-constexpr uintptr_t kMorphSetupRenderProxy = 0x946344;
-constexpr uintptr_t kMorphSetupRenderProxyRet = 0x947d6a;  // MorphTargetSkinnedMeshComponent::CreateRenderingProxy
+constexpr uintptr_t kSkinnedSetupRenderProxy = 0x173a600;
+constexpr uintptr_t kSkinnedSetupRenderProxyRet = 0x173ad78;  // SkinnedMeshComponent::CreateRenderingProxy -> it
+constexpr uintptr_t kMorphSetupRenderProxy = 0x17dc710;
+constexpr uintptr_t kMorphSetupRenderProxyRet = 0x17dc2f0;  // MorphTargetSkinnedMeshComponent::CreateRenderingProxy
 constexpr uintptr_t kMorphProxyCtor = 0xfcadd4;
 constexpr uintptr_t kMorphProxyCtorRet = 0x3d9b4a;  // CRenderInterface::CreateProxy (morph branch)
-constexpr uintptr_t kMorphFlushWeights = 0x771a8c;
-constexpr uintptr_t kMorphFlushWeightsRet = 0x771a87;  // CRenderProxy_MorphTargetMesh::CollectedTick
-constexpr uintptr_t kMorphUavBarrier = 0x3e8b5c;  // GpuApi::BarrierBufferUAV(count, refs)
-constexpr uintptr_t kMorphRestoreBarrierRet = 0x771978;  // RestoreBase
-constexpr uintptr_t kMorphAddBarrierRet = 0x2606d57;     // AddMorphTarget_Vertices via its one-buffer wrapper
+constexpr uintptr_t kMorphFlushWeights = 0x35a73f0;
+constexpr uintptr_t kMorphFlushWeightsRet = 0x35a73ef;  // CRenderProxy_MorphTargetMesh::CollectedTick
+constexpr uintptr_t kMorphUavBarrier = 0x38fce20;  // GpuApi::BarrierBufferUAV(count, refs)
+constexpr uintptr_t kMorphRestoreBarrierRet = 0x35f98f9;  // RestoreBase
+constexpr uintptr_t kMorphAddBarrierRet = 0x35f96ed;     // AddMorphTarget_Vertices via its one-buffer wrapper
 constexpr uint8_t kFlushPendingBarriersHead[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x91, 0x34, 0x05, 0, 0};
 constexpr uintptr_t kCtxPendingBarriers = 0x528;
 constexpr uintptr_t kCtxPendingBarrierCount = 0x534;
 constexpr uintptr_t kCtxBufferStates = 0x568;  // current (as opposed to initial) states, keyed by BufferRef
-constexpr uintptr_t kMeshSetupRenderProxy = 0x7156d4;
-constexpr uintptr_t kMeshSetupRenderProxyRet = 0x715328;     // MeshComponent::CreateRenderingProxy -> it
-constexpr uintptr_t kMeshProxyCtor = 0x3dad50;
-constexpr uintptr_t kMeshProxyCtorRet = 0x3d97bf;            // CRenderInterface::CreateProxy -> it
+constexpr uintptr_t kMeshSetupRenderProxy = 0x17e3b40;
+constexpr uintptr_t kMeshSetupRenderProxyRet = 0x17e414c;     // MeshComponent::CreateRenderingProxy -> it
+constexpr uintptr_t kMeshProxyCtor = 0x3449650;
+constexpr uintptr_t kMeshProxyCtorRet = 0x352ddad;            // CRenderInterface::CreateProxy -> it
 // CRenderProxy_Mesh::~CRenderProxy_Mesh() - also from the morph target proxy's dtor
-constexpr uintptr_t kMeshProxyDtor = 0x49b3e8;
-constexpr uintptr_t kMeshProxyDtorRet = 0x49b3d0;            // its scalar deleting dtor ??_G -> it
+constexpr uintptr_t kMeshProxyDtor = 0x344aa20;
+constexpr uintptr_t kMeshProxyDtorRet = 0x344a584;            // its scalar deleting dtor ??_G -> it
 // CRenderProxy_Mesh::CollectElements(this, IRenderProxyBase::SUpdateContext&) - virtual (no direct caller, checked by
 // its first bytes): the proxy's SCENE collection, per view it is visible in; byte (*(ctx + 0x18) + 0xdf2c0) = the
 // collection's index (the engine makes a bit of it). The proxy's +0x18..+0x47 = its LocalToWorld as the collection
 // copies it into the instance buffer (3 float4 columns, .w = the translation in 2^-17 m fixed point).
-constexpr uintptr_t kMeshProxyCollect = 0x330320;
+constexpr uintptr_t kMeshProxyCollect = 0x344c6d0;
 constexpr uint8_t kMeshProxyCollectHead[12] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x56, 0x57, 0x41, 0x54};
 constexpr uint32_t kCollectorIndex = 0xdf2c0;
 // CRenderAccelerationStructure::PrepareGpuGeometryAndMaterialProxyData(this, const InstanceData&, u32 hit-group
@@ -220,17 +222,17 @@ constexpr uint32_t kCollectorIndex = 0xdf2c0;
 // edi, esi; shl ebx, 18h`): the TLAS instance desc of one proxy, written on the CPU every frame by the per-instance
 // job loop (3 call sites in it). desc = D3D12_RAYTRACING_INSTANCE_DESC: +0x30 InstanceID | InstanceMask << 24, +0x34
 // contribution | flags << 24, +0x38 the BLAS. InstanceData + 8 = the CRenderProxy_Mesh*. 8 args (4 on the stack).
-constexpr uintptr_t kPrepareInstanceDesc = 0x2e910cc;
+constexpr uintptr_t kPrepareInstanceDesc = 0x34d7760;
 constexpr uint8_t kPrepareInstanceDescHead[15] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x4c, 0x89, 0x4c,
                                                   0x24, 0x20, 0x44, 0x89, 0x44, 0x24, 0x18};
 // The engine's render frame counter (u32) - in the GpuApi device data (kDeviceData + 8).
-constexpr uintptr_t kRenderFrame = 0x3bcdcb0;
-constexpr uintptr_t kEvaluatePositions = 0x22a2100;  // 2.5: no longer in the address list - found by its one caller
+constexpr uintptr_t kRenderFrame = 0x4fd3dc0;
+constexpr uintptr_t kEvaluatePositions = 0x35414e0;  // 2.5: no longer in the address list - found by its one caller
 constexpr uintptr_t kEvaluatePositionsRet = 0x2299adc;  // UpdateSkinnedInstances' per-instance helper -> it
-constexpr uintptr_t kAddProxiesEvalRet1 = 0x2e8ee7f;    // CRenderAccelerationStructure::AddProxies -> it (x2)
-constexpr uintptr_t kAddProxiesEvalRet2 = 0x2e8f08b;
-constexpr uintptr_t kBuildTlas = 0x2fa7ac8;
-constexpr uintptr_t kBuildTlasRet = 0x2e7c17c;       // CRenderLightVolumeCollector::UpdateAccelerationStructures -> it
+constexpr uintptr_t kAddProxiesEvalRet1 = 0x34d0b9a;    // CRenderAccelerationStructure::AddProxies -> it (x2)
+constexpr uintptr_t kAddProxiesEvalRet2 = 0x34d0ea9;
+constexpr uintptr_t kBuildTlas = 0x3905fe0;
+constexpr uintptr_t kBuildTlasRet = 0x3490cfd;       // CRenderLightVolumeCollector::UpdateAccelerationStructures -> it
 constexpr uintptr_t kBufferVa = 0x5c0b00;            // in the device data: + (id - 1) * 0xb0 = a buffer's GPU VA
 constexpr size_t kBufferStride = 0xb0;
 // AS lifetime (light-volume check, 0.3.2): an AS id is a 16-bit slot (free list of u16) of a 0x58 B entry at device
@@ -239,10 +241,10 @@ constexpr size_t kBufferStride = 0xb0;
 // frees the memory and returns the id to the free list. GetAccelerationStructureHandle(id) = resource VA + offset -
 // never 0. The light-volume collector (CRenderLightVolumeCollector::UpdateAccelerationStructures) caches its BLAS ids
 // by volume data hash and calls GetAccelerationStructureHandle once per instance it puts in its TLAS.
-constexpr uintptr_t kCreateAs = 0x80eba0;
-constexpr uintptr_t kCreateAsRet = 0x2e7bf9a;        // the light-volume collector -> it
-constexpr uintptr_t kDestroyAs = 0x80f284;
-constexpr uintptr_t kDestroyAsRet = 0x34b86c;        // GpuApi::EvictQueuedDeletions -> it
+constexpr uintptr_t kCreateAs = 0x3905050;
+constexpr uintptr_t kCreateAsRet = 0x349076a;        // the light-volume collector -> it
+constexpr uintptr_t kDestroyAs = 0x38daa00;
+constexpr uintptr_t kDestroyAsRet = 0x38d9353;        // GpuApi::EvictQueuedDeletions -> it
 constexpr uintptr_t kAsHandle = 0x2fa83a0;
 constexpr uintptr_t kAsHandleLightVolumeRet = 0x2e7c09f;  // the light-volume collector -> it
 
@@ -255,10 +257,10 @@ constexpr uintptr_t kFrameResDescIncrement = 0x10;  // u32 in SFrameResources: t
 // with no SetDescriptorHeaps). Lock-free (RingBufferAllocator::Allocate: lock cmpxchg), released by frame fence.
 // AllocateRange(alloc, Range* out, u32 n): Range = {ID3D12DescriptorHeap*, u32 offset, u32 count}.
 constexpr uintptr_t kDescRangeAllocator = 0x14f1e40;  // in the device data
-constexpr uintptr_t kAllocateRange = 0x419d4c;
+constexpr uintptr_t kAllocateRange = 0x391cdd0;
 constexpr uintptr_t kDescRingHeap = 0x38;     // in the allocator: the ring's ID3D12DescriptorHeap* (1M, shader-visible)
 constexpr uintptr_t kDescSamplerHeap = 0x60;  // in the allocator: the sampler heap BindDescriptorHeaps binds with it
-constexpr uintptr_t kBindDescriptorHeaps = 0xa98dec;  // SFrameResources::BindDescriptorHeaps(frame, cl, direct): [frame+0]
+constexpr uintptr_t kBindDescriptorHeaps = 0x39210b0;  // SFrameResources::BindDescriptorHeaps(frame, cl, direct): [frame+0]
                                                       // NULL (no heap yet on the context) = returns, binds nothing
 constexpr uintptr_t kCtxComputeState = 0xb8;  // ComputePSO state (the arg of ComputePSO::CreatePSO)
 constexpr uintptr_t kCtxComputeDirty = 0xc8;  // byte
@@ -290,13 +292,13 @@ constexpr uint32_t kRangeUav = 1;
 constexpr uint32_t kRangeCbv = 2;
 
 // ---- the render graph, read only (graph_probe.cpp; docs/internals.md) ----
-constexpr uintptr_t kGraphExecuteParallel = 0x547cf4;  // CRenderNodeGraph::ExecuteParallel(graph, ctx, job::Builder&)
-constexpr uintptr_t kRenderFrameExecuteRet = 0x40a756;  // CRenderInterface::RenderFrame -> it (the only caller)
-constexpr uintptr_t kNodeProcess = 0x332f90;     // CRenderNodeBase::Process(node, ctx, job::Builder*) -> Execute
-constexpr uintptr_t kGroupProcessRet = 0x332e0d;  // CRenderNodeCommandListGroup::Execute -> it (a member)
+constexpr uintptr_t kGraphExecuteParallel = 0x3515690;  // CRenderNodeGraph::ExecuteParallel(graph, ctx, job::Builder&)
+constexpr uintptr_t kRenderFrameExecuteRet = 0x343fe7b;  // CRenderInterface::RenderFrame -> it (the only caller)
+constexpr uintptr_t kNodeProcess = 0x33f1c30;     // CRenderNodeBase::Process(node, ctx, job::Builder*) -> Execute
+constexpr uintptr_t kGroupProcessRet = 0x3516257;  // CRenderNodeCommandListGroup::Execute -> it (a member)
 // RenderFlow: SRenderFlowInternalData::HandleRequest(data, const SRequest*, u8 thread) - every resource request
-constexpr uintptr_t kFlowHandleRequest = 0x334a34;
-constexpr uintptr_t kFlowAccessRet = 0x33490d;  // the access-request helper (type 4) -> it
+constexpr uintptr_t kFlowHandleRequest = 0x34bf620;
+constexpr uintptr_t kFlowAccessRet = 0x34b47d9;  // the access-request helper (type 4) -> it
 constexpr uintptr_t kFlowPhase = 2;  // u8 in SRenderFlowInternalData; the graph runs TWICE a frame:
 constexpr uint8_t kFlowPhaseDeclare = 1;  // 1 = the declaration run (requests recorded, no command list), 2 = the real one
 // SRequest, 0x30 B: +0 u8 type, +1 u8 the flow thread (= ctx+0x38), +4 u32 tag, +8 u32 param or (type 1) a 40 B
@@ -320,7 +322,7 @@ constexpr uintptr_t kFlowDescKind = 0x1c;   // u32 0x110000 (+0x1e = 0x11)
 constexpr uintptr_t kFlowDescFlags = 0x20;
 constexpr uintptr_t kFlowDescFormat = 0x25;
 // SRenderFlowInternalData::GetResource<GpuApi::TextureRef>(data, TextureRef* out, const u32* tag, u8 thread, bool)
-constexpr uintptr_t kFlowGetTexture = 0x334810;
+constexpr uintptr_t kFlowGetTexture = 0x35ac4a0;
 // Its lookup, read from the 2.5 exe (2026-10-28): a name table in `data` (u32 count +0x61d550, u64 buckets +0x61d548,
 // u32 bucket count +0x61d554, entries +0x61d558 with stride u32 +0x61d564; an entry: u32 next, u32 hash, u32 hash, u64
 // instance +0x20) and, per thread (stride 0x70c0, u32 count at +0x40), the entry's timeline: u32 count +0x34, 24-byte
@@ -353,19 +355,19 @@ constexpr uint32_t kTexSlots = 32768;
 // GpuApi buffer container, the same template (GpuApi::CreateBuffer -> ResourceContainer::Create at SDeviceData +
 // 0x5C0AE0; GpuApi::GetD3DBuffer reads +0x5C0B08 + (id - 1) * 0xB0, GetBufferDesc +0x5C0AF8): 32768 handles of 0xB0
 // {i32 refCount (< 0 = unused), +8 BufferDesc, +0x18 ID3D12Resource*}
-constexpr uintptr_t kBufContainer = 0x5c0ae0;
+constexpr uintptr_t kBufContainer = 0x5c0b00;
 constexpr uintptr_t kBufResource = 0x18;
 constexpr uintptr_t kBufByteSize = 0x8;  // low u32 of BufferDesc stored by GpuApi::CreateBuffer
 
 // ---- our own render-graph node (M6, render_nodes.cpp) ----
 // rend::NodeGraphFactory::Register(factory, NodeGroupID, const SRenderNodeParameters&) - every Create<T> -> it
-constexpr uintptr_t kFactoryRegister = 0x8e9718;
-constexpr uintptr_t kFactoryRegisterRet = 0x12ce69e;  // Create<CRenderNode_VolumetricFog> -> it
+constexpr uintptr_t kFactoryRegister = 0x3516b00;
+constexpr uintptr_t kFactoryRegisterRet = 0x3440b66;  // Create<CRenderNode_VolumetricFog> -> it
 constexpr uintptr_t kFactoryOpenGroup = 0xf0;        // the group being filled (CRenderNodeCommandListGroup*), 0 = none
 constexpr uintptr_t kParamsNode = 0x08;              // SRenderNodeParameters {u32 type, u32 subtype, CRenderNodeBase*}
 constexpr size_t kParamsSize = 0x10;
-constexpr uintptr_t kGraphPoolAlloc = 0xa8b610;      // VPoolRenderGraph Allocate(u32 size) -> zeroed memory
-constexpr uintptr_t kNodeTemplateVtable = 0x31da860;  // ??_7CRenderNode_VolumetricFog@@6B@ - slots 3..5 are copied
+constexpr uintptr_t kGraphPoolAlloc = 0x33e0320;      // VPoolRenderGraph Allocate(u32 size) -> zeroed memory
+constexpr uintptr_t kNodeTemplateVtable = 0x49a89f8;  // ??_7CRenderNode_VolumetricFog@@6B@ - slots 3..5 are copied
 constexpr uint32_t kNodeVtSlots = 6;                 // every CRenderNode_* vtable (168 checked offline)
 constexpr uint32_t kOurNodeSize = 0x20;              // CRenderNodeBase is 0x18; +0x18 = our node index
 constexpr uintptr_t kOurNodeIndex = 0x18;
@@ -398,17 +400,17 @@ constexpr uint32_t kNodeVtJobBuilderUsage = 4;
 // CRenderNodeBase::Process binds a member's list as [[kRtSoTable] + 0x4c50] + flow_thread * 4 + 4 (0x1401ec526) - the
 // list its group created for that flow thread. A group's Execute starts with BindCommandList(0) in ctx+0x30 bit-1 mode
 // and every member unbinds after itself: nothing is bound when a group's Execute returns.
-constexpr uintptr_t kBindCommandList = 0x333218;
+constexpr uintptr_t kBindCommandList = 0x38efce0;
 // job::Dispatcher::RunJob(dispatcher, const JobDesc*, u8 priority, waiting list, counter) - EVERY job submission
 // (job::RunJob and ~10 direct callers). JobDesc = 32 B {fn(data, run ctx), data, name/profile, ?}, copied by value
 // into the queue entry; both run paths (DispatcherThread::DoWorkLoop, Dispatcher::DoRunJobQueueEntry) call
 // fn(data, &their context) once.
-constexpr uintptr_t kDispatcherRunJob = 0x272b40;
-constexpr uintptr_t kJobRunJobRet = 0xa0cc0d;  // job::RunJob -> Dispatcher::RunJob
+constexpr uintptr_t kDispatcherRunJob = 0x3810050;
+constexpr uintptr_t kJobRunJobRet = 0x354782;   // ResourceToken::OnLoaded -> Dispatcher::RunJob
 constexpr uintptr_t kFlowCmdLists = 0x4c60;  // in *kRtSoTable: a pointer to u32 ids, [thread + 1]
 // rend::CRenderNodeCommandListGroup: members {CRenderNodeBase*, u64} at +0x28, count +0x34, run in order by its Execute
 // (one vtable for every group, ??_7CRenderNodeCommandListGroup@rend@@6B@ 0x142b3a008; GetName = its name at +0x18)
-constexpr uintptr_t kGroupExecute = 0x332d5c;
+constexpr uintptr_t kGroupExecute = 0x35160b0;
 constexpr uintptr_t kGroupItems = 0x28;
 constexpr uintptr_t kGroupItemCount = 0x34;
 constexpr size_t kGroupItemStride = 16;
@@ -425,4 +427,4 @@ inline bool call_site_ok(uintptr_t base, uintptr_t ret_rva, uintptr_t target_rva
   return base + ret_rva + static_cast<intptr_t>(rel) == base + target_rva;
 }
 
-}  // namespace core::e231
+}  // namespace core::rva
