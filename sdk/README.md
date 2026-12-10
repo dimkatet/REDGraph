@@ -108,6 +108,7 @@ The header documents each call in detail. This table is the map: which call you 
 | a mesh proxy out of the ray-traced scene | `mesh_proxy_hide` with `RG_MCF_OUT_OF_BVH` | per proxy, every frame |
 | your BLAS in a mesh proxy's TLAS instance | `mesh_proxy_bvh_swap`, `mesh_proxy_bvh_desc`, `mesh_proxy_bvh_retire` | the engine's transform stays (your BLAS in the proxy's object space); free a BLAS that was swapped in ONLY by `mesh_proxy_bvh_retire` - the TLAS of frames in flight still holds it |
 | an engine texture by name | `flow_register` + `flow_texture` (M5), `flow_transition` | valid only inside a node's recording |
+| an engine buffer by name | `flow_register` + `flow_buffer`, `flow_buffer_transition` | as a texture; check `struct_size` first |
 | your own node in the render graph | `node_register` (M6), `node_use` / `node_alloc` (M7) | the engine schedules it; transients are aliased by the engine; a transient's name is `"<yourmod>/<name>"` |
 | another mod's transient | `flow_register("<theirmod>/<name>", 0)` + `node_use` | the only way clients share a resource - see section 8 |
 | code before / after an engine node | `node_wrap` (M8), `node_wrap_use` | any number of wraps per node; `node_wrap_use` declares a resource on the wrapped node (not on a group) |
