@@ -664,8 +664,8 @@ typedef struct rg_host {
    * Load order does not matter; a name nobody publishes is logged at attach and never resolves. */
   /* The texture's ID3D12Resource* (no AddRef) as the node recording on THIS thread sees it now - call it from a
    * dispatch subscription or an after-dispatch pass; NULL outside a render-graph node, in the declaration pass, or
-   * when the resource is not alive at this point of the frame. A transient is a different resource every frame:
-   * never keep the pointer past this recording. *gpuapi_id (optional) = the engine's texture id, 0 on NULL. [hot] */
+   * when the resource is not alive at this point of the frame, or is a BUFFER (flow_buffer). A transient is a
+   * different resource every frame: never keep the pointer past this recording. *gpuapi_id (optional) = the engine's texture id, 0 on NULL. [hot] */
   void* (*flow_texture)(rg_handle res, uint32_t* gpuapi_id);
   void (*flow_stats)(rg_handle res, rg_flow_stats* out);
 
@@ -1019,6 +1019,14 @@ typedef struct rg_host {
    * Updates are opportunistic: no callback for a cached stream or a producer with an unverified copy scope.
    * The client owns its snapshot, including its lifetime and synchronization with subsequent GPU use. */
   int32_t (*mesh_proxy_stream_updates)(rg_handle sub, rg_mesh_stream_fn fn, void* user);
+
+  /* flow_texture / flow_transition for a RenderFlow BUFFER (flow_register): the engine's named buffers - the clustered
+   * lights' lists, culling results. The same context and lifetime rules. NULL / 0 also when the name is a texture, as
+   * flow_texture is NULL for a buffer. *gpuapi_id (optional) = the buffer's id, for engine_buffer_va (where its data
+   * starts); *bytes (optional) = the resource's size. The transition is the engine's TransitionBuffer +
+   * FlushPendingBarriers. Check struct_size before calling either. [hot] */
+  void* (*flow_buffer)(rg_handle res, uint32_t* gpuapi_id, uint64_t* bytes);
+  uint32_t (*flow_buffer_transition)(rg_handle res, uint32_t d3d12_state);
 } rg_host;
 
 RG_HOST_EXPORT const rg_host* rg_host_get(uint32_t version);
