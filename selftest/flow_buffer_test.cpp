@@ -72,7 +72,7 @@ uint32_t on_lights(void*, const rg_node_info* info) {
 
   const uint64_t va = list ? g_host->engine_buffer_va(id, nullptr) : 0;
   const uint64_t offset = va ? va - list->GetGPUVirtualAddress() : 0;
-  if (list && va && bytes >= offset + kCopyBytes &&
+  if (list && bytes >= offset + kCopyBytes &&
       g_host->flow_buffer_transition(g_list, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
     const uint32_t slot = (run % kRing) * kCopyBytes;
     auto* p = reinterpret_cast<volatile uint32_t*>(g_rb_map + slot);

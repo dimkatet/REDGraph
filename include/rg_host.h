@@ -1022,8 +1022,9 @@ typedef struct rg_host {
 
   /* flow_texture / flow_transition for a RenderFlow BUFFER (flow_register): the engine's named buffers - the clustered
    * lights' lists, culling results. The same context and lifetime rules. NULL / 0 also when the name is a texture, as
-   * flow_texture is NULL for a buffer. *gpuapi_id (optional) = the buffer's id, for engine_buffer_va (where its data
-   * starts); *bytes (optional) = the resource's size. The transition is the engine's TransitionBuffer +
+   * flow_texture is NULL for a buffer. *bytes (optional) = the resource's size; *gpuapi_id (optional) = the buffer's id:
+   * its data starts at engine_buffer_va(id), or at the resource's own start where that answers 0 (an aliased buffer
+   * is a placed resource of its own, with no address in the engine's table). The transition is the engine's TransitionBuffer +
    * FlushPendingBarriers. Check struct_size before calling either. [hot] */
   void* (*flow_buffer)(rg_handle res, uint32_t* gpuapi_id, uint64_t* bytes);
   uint32_t (*flow_buffer_transition)(rg_handle res, uint32_t d3d12_state);
