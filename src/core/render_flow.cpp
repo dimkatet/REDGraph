@@ -46,6 +46,7 @@ using GetResource_t = uint32_t* (*)(const void* data, uint32_t* out, const uint3
 using HandleRequest_t = bool (*)(void* data, const void* request, uint8_t thread);
 using GetCtx_t = void* (*)();
 using Transition_t = void (*)(void* cl_ctx, uint32_t texture, uint32_t state, uint32_t subresource);
+using TransitionBuffer_t = void (*)(void* cl_ctx, uint32_t buffer, uint32_t state);
 using Flush_t = void (*)(void* cl_ctx);
 struct DescRange {
   ID3D12DescriptorHeap* heap;
@@ -59,6 +60,7 @@ GetResource_t g_get_resource = nullptr;
 HandleRequest_t g_handle_request = nullptr;
 GetCtx_t g_get_ctx = nullptr;
 Transition_t g_transition = nullptr;
+TransitionBuffer_t g_transition_buffer = nullptr;
 Flush_t g_flush = nullptr;
 AllocateRange_t g_allocate_range = nullptr;
 RestoreState_t g_restore_state = nullptr;
@@ -157,6 +159,7 @@ struct Res {
   Origin origin;
   std::atomic<uint64_t> hits{0}, misses{0}, outside{0}, changes{0};
   std::atomic<uint32_t> last_id{0};
+  std::atomic<bool> kind_logged{false};
 };
 // No fixed size: a handle is an index, and the table is walked only at attach, so its length costs nothing per frame.
 // A deque, since an entry holds atomics and must not move. Entries are added only while registration is open
@@ -190,7 +193,10 @@ uint32_t tag_of(const uint8_t* ctx, uint32_t name_hash) {
 // The engine's GetResource, guarded. Asked for a name whose entry exists but that is not alive at this node (a
 // transient between its allocation and last use only), it faults inside the engine; the same checks run here first and
 // the lookup is skipped (id 0) when it would. A name not in the table answers 0 in the engine too.
-uint32_t get_id(const uint8_t* data, uint32_t tag, uint8_t thread) {
+// `kind` (kFlowKind*) is what the caller takes the id for: a texture id and a buffer id index different containers, so
+// a name of the other kind answers 0 too - its id would find an unrelated resource. *other (optional) = that happened.
+uint32_t get_id(const uint8_t* data, uint32_t tag, uint8_t thread, uint8_t kind = kFlowKindTexture,
+                bool* other = nullptr) {
   uint32_t id = 0;
   const uint32_t n_tab = rd<uint32_t>(data, kFlowTabCount), n_buckets = rd<uint32_t>(data, kFlowTabBucketCount);
   if (!n_tab || !n_buckets) return 0;
@@ -205,15 +211,23 @@ uint32_t get_id(const uint8_t* data, uint32_t tag, uint8_t thread) {
     if (rd<uint32_t>(e, 4) == tag && rd<uint32_t>(e, 8) == tag) break;
   }
   if (i == 0xffffffffu) return 0;
-  if (!rd<const uint8_t*>(e, kFlowEntryInstance)) {
+  const uint8_t* alloc = rd<const uint8_t*>(e, kFlowEntryInstance);
+  if (!alloc) {
     uint32_t count = rd<uint32_t>(data, size_t(thread) * kFlowThreadStride + kFlowThreadCount);
     if (count < 1) count = 1;
     const uint64_t key = (uint64_t(thread) << 16) | uint16_t(count - 1);
     const uint32_t n = rd<uint32_t>(e, kFlowEntryIntervalCount);
     const auto* iv = rd<const uint8_t*>(e, kFlowEntryIntervals);
-    bool reached = false;
-    for (uint32_t k = 0; iv && k < n && !reached; ++k) reached = rd<uint64_t>(iv, size_t(k) * 24 + 8) >= key;
-    if (!reached) return 0;  // the engine would fault here
+    uint32_t k = 0;
+    while (iv && k < n && rd<uint64_t>(iv, size_t(k) * 24 + 8) < key) ++k;
+    if (!iv || k == n) return 0;  // the engine would fault here
+    alloc = rd<const uint8_t*>(iv, size_t(k ? k - 1 : 0) * 24);  // the one the engine takes
+  }
+  const uint8_t* res = alloc ? rd<const uint8_t*>(alloc, kFlowRequestResource) : nullptr;
+  if (!res) return 0;
+  if (rd<uint8_t>(res, kFlowResourceKind) != kind) {
+    if (other) *other = true;
+    return 0;
   }
   g_get_resource(data, &id, &tag, thread, false);
   return id;
@@ -347,6 +361,7 @@ bool attach() {
   g_handle_request = reinterpret_cast<HandleRequest_t>(g_base + kFlowHandleRequest);
   g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
   g_transition = reinterpret_cast<Transition_t>(g_base + kTransitionTexture);
+  g_transition_buffer = reinterpret_cast<TransitionBuffer_t>(g_base + kTransitionBuffer);
   g_flush = reinterpret_cast<Flush_t>(g_base + kFlushPendingBarriers);
   g_allocate_range = reinterpret_cast<AllocateRange_t>(g_base + kAllocateRange);
   g_restore_state = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
@@ -740,7 +755,7 @@ void request(const void* node_ctx, uint8_t type, uint32_t name_hash, const void*
 namespace {
 // The texture id the node recording on this thread sees for r now; 0 outside a node / in the declaration pass /
 // not alive. Counts the outcome.
-uint32_t resolve(Res* r) {
+uint32_t resolve(Res* r, uint8_t kind = kFlowKindTexture) {
   const uint8_t* ctx = t_ctx;
   const uint8_t* data = flow_data(ctx);
   // Outside a node, or in the declaration pass (the graph's first run of the frame: nothing is recorded).
@@ -749,8 +764,15 @@ uint32_t resolve(Res* r) {
     return 0;
   }
   const uint32_t tag = tag_of(ctx, r->hash);
-  const uint32_t id = get_id(data, tag, rd<uint8_t>(ctx, kNodeCtxFlowThread));
-  if (!texture_resource(id)) {
+  bool other = false;
+  const uint32_t id = get_id(data, tag, rd<uint8_t>(ctx, kNodeCtxFlowThread), kind, &other);
+  if (other && !r->kind_logged.exchange(true, std::memory_order_relaxed)) {
+    const bool want_buffer = kind == kFlowKindBuffer;
+    g_sdk->logger->WarnF(g_handle, "render flow: '%s' (%08x) is a %s - asked for as a %s it answers NULL: use %s (logged "
+                         "once)", r->name, r->hash, want_buffer ? "texture" : "buffer", want_buffer ? "buffer" : "texture",
+                         want_buffer ? "flow_texture" : "flow_buffer");
+  }
+  if (!(kind == kFlowKindBuffer ? engine_buffer(id, nullptr) : texture_resource(id))) {
     r->misses.fetch_add(1, std::memory_order_relaxed);
     return 0;
   }
@@ -777,6 +799,27 @@ uint32_t flow_transition(rg_handle h, uint32_t d3d12_state) {
   void* cl_ctx = id ? g_get_ctx() : nullptr;
   if (!cl_ctx) return 0;
   g_transition(cl_ctx, id, d3d12_state, 0xffffffffu);
+  g_flush(cl_ctx);
+  return 1;
+}
+
+// The same for a RenderFlow BUFFER.
+void* flow_buffer(rg_handle h, uint32_t* gpuapi_id, uint64_t* bytes) {
+  if (gpuapi_id) *gpuapi_id = 0;
+  if (bytes) *bytes = 0;
+  Res* r = res_of(h);
+  const uint32_t id = r ? resolve(r, kFlowKindBuffer) : 0;
+  if (!id) return nullptr;
+  if (gpuapi_id) *gpuapi_id = id;
+  return engine_buffer(id, bytes);
+}
+
+uint32_t flow_buffer_transition(rg_handle h, uint32_t d3d12_state) {
+  Res* r = res_of(h);
+  const uint32_t id = r ? resolve(r, kFlowKindBuffer) : 0;
+  void* cl_ctx = id ? g_get_ctx() : nullptr;
+  if (!cl_ctx) return 0;
+  g_transition_buffer(cl_ctx, id, d3d12_state);
   g_flush(cl_ctx);
   return 1;
 }

@@ -126,6 +126,8 @@ constexpr uintptr_t kEnsureComputeRootSig = 0x3e3c18;
 // D3D12_RESOURCE_STATES (CopyTextureData passes 0x400 = COPY_DEST), subresource -1 = all; the engine's state tracker
 // records it and queues the barrier. FlushPendingBarriers(CommandListContext&) records the queued barriers.
 constexpr uintptr_t kTransitionTexture = 0x337264;
+// GpuApi::TransitionBuffer(CommandListContext&, BufferRef, ResourceState) - its buffer twin, the same tracker and queue.
+constexpr uintptr_t kTransitionBuffer = 0x337da0;
 // DispatchRays(eRayTracingStateObject so, u32 a2 .. a8, BufferRef) - the ONE path of every RT node's Execute to
 // GpuApi::DispatchRays (its only caller): so -> a 24 B entry in the table at [kRtSoTable] + 0x4648 (+0 u32 the
 // state-object id) -> SetPipelineState1(the ID3D12StateObject at device data + kRtStateObjects + (id-1) * 0x38);
@@ -336,6 +338,15 @@ constexpr uintptr_t kFlowThreadCount = 0x40;
 constexpr uintptr_t kFlowEntryInstance = 0x20;
 constexpr uintptr_t kFlowEntryIntervals = 0x28;
 constexpr uintptr_t kFlowEntryIntervalCount = 0x34;
+// What the name resolves to: the entry's instance (+0x20) or the request its interval carries (+0) is an allocation
+// request, whose +0x50 is the resource the engine placed for it: +0x14 u32 the GpuApi id, +0x18 the desc. The desc's
+// +0x24 (so +0x3c) is the KIND: 0 texture, 1 buffer (SetPhase's resolve job, 0x3ded6c, picks Create*Resource<TextureRef>
+// or <BufferRef> on it). GetResource<TextureRef> and <BufferRef> are ONE folded function - both read +0x14 - so the id
+// alone does not say which container it indexes.
+constexpr uintptr_t kFlowRequestResource = 0x50;
+constexpr uintptr_t kFlowResourceKind = 0x3c;
+constexpr uint8_t kFlowKindTexture = 0;
+constexpr uint8_t kFlowKindBuffer = 1;
 // SRenderNodeImplContext (the ctx of Execute / Process): +0x08 -> SRenderFlowInternalData* (one more deref), +0x30 u8
 // flags (bit 0: Test() answers true and a tag takes view 0 - meaning open; NOT the declaration run, that is
 // kFlowPhase), +0x34 u32 view (a tag is name_hash ^ view << 24, 32-bit), +0x38 u8 the flow thread

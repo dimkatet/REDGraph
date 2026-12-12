@@ -311,6 +311,8 @@ void* engine_buffer(uint32_t gpuapi_id, uint64_t* bytes);  // a GpuApi buffer id
 bool engine_buffer_span(uint32_t gpuapi_id, ID3D12Resource** resource, uint64_t* offset, uint64_t* bytes);
 uint64_t engine_buffer_va(uint32_t gpuapi_id, uint64_t* bytes);  // ... -> its GPU VA (a sub-allocation's own), 0 = none
 uint32_t flow_transition(rg_handle h, uint32_t d3d12_state);
+void* flow_buffer(rg_handle h, uint32_t* gpuapi_id, uint64_t* bytes);
+uint32_t flow_buffer_transition(rg_handle h, uint32_t d3d12_state);
 void flow_stats(rg_handle h, rg_flow_stats* out);
 // M9: the node's RenderFlow requests of the declaration run, recorded on this thread (HandleRequest detour) and replayed
 // raw in the real run in place of the node - the same sequence the engine's index matching expects.
