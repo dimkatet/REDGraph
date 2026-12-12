@@ -94,8 +94,8 @@ RED4EXT_C_EXPORT void RED4EXT_CALL Query(RED4ext::v1::PluginInfo* info) {
   info->name = L"REDGraph";
   info->author = L"REDGraph contributors";
   info->version = RED4EXT_V1_SEMVER(RG_VERSION_MAJOR, RG_VERSION_MINOR, RG_VERSION_PATCH);
-  // NOT runtime-independent: we read SDK struct layouts (GpuApi::SDeviceData) pinned to game 2.31.
-  info->runtime = RED4EXT_V1_RUNTIME_VERSION_LATEST;
+  // NOT runtime-independent: we read SDK struct layouts (GpuApi::SDeviceData) pinned to game 2.51.
+  info->runtime = RED4EXT_V1_FILEVER(3, 0, 88, 65183);
   info->sdk = RED4EXT_V1_SDK_VERSION_CURRENT;
 }
 

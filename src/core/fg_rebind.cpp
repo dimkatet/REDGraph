@@ -19,7 +19,8 @@ using namespace rva;
 constexpr uintptr_t kApplyDlssVtable = 0x49a2b78;
 constexpr uintptr_t kFgPrepare = 0x346a830;
 constexpr uintptr_t kFgPrepareRet = 0x346bb4f;
-constexpr uintptr_t kFgDispatch = 0x346aafb;
+constexpr uintptr_t kFgDispatch = 0x346aec3;
+constexpr uintptr_t kRestoreEnsureComputeRet = 0x38e338d;
 constexpr uintptr_t kRestoreBindHeapsRet = 0x38e33ea;
 
 using PrepareFn = void (*)(void*, const void*, uint32_t, uint32_t, uint32_t);
@@ -97,8 +98,9 @@ void prepare(void* fsr, const void* node_ctx, uint32_t depth, uint32_t motion, u
 }  // namespace
 
 void attach() {
-  constexpr uint8_t dispatch[] = {0xff, 0x15, 0xc7, 0x54, 0xdf, 0x00};
+  constexpr uint8_t dispatch[] = {0xff, 0x15, 0x07, 0x51, 0xdf, 0x00};
   if (std::memcmp(reinterpret_cast<const void*>(g_base + kFgDispatch), dispatch, sizeof dispatch) != 0 ||
+      !call_site_ok(g_base, kRestoreEnsureComputeRet, kFrameResRebind) ||
       !call_site_ok(g_base, kRestoreBindHeapsRet, kBindDescriptorHeaps)) {
     g_sdk->logger->Warn(g_handle, "render flow: FSR frame generation state restore unavailable on this executable");
     return;

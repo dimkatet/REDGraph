@@ -49,7 +49,7 @@ namespace {
 
 using namespace rva;
 
-// 2.5, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
+// 2.51, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
 constexpr uintptr_t kMorphMeshVtable = 0x49b35e8;
 constexpr uintptr_t kMeshSetupRenderData = 0x3547970;
 constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48, 0x8b, 0xc4, 0x55, 0x48, 0x8d, 0x68, 0xb9, 0x48, 0x81, 0xec, 0x00};

@@ -51,7 +51,7 @@ void register_with(const rg_host* host, int mode) {
   rg_patch_desc d{};
   d.name = "selftest: PS 0c359133 swapped for itself (M11)";
   d.stage = RG_STAGE_PS;
-  const auto h = hash_literal::hash_from_hex("f8a34e57b02fda801d4a3f0e0a0c1a02");
+  const auto h = hash_literal::hash_from_hex("ecab3c6a6e5206011695a8e521227864");
   for (int k = 0; k < 16; ++k) d.hash[k] = h[k];
   d.variants = &blob;
   d.variant_count = 1;

@@ -162,7 +162,6 @@ void STDMETHODCALLTYPE d_set_vb(void* cl, UINT start, UINT n, const D3D12_VERTEX
 void patch_vtable() {
   int expect = 0;
   if (!g_vt_state.compare_exchange_strong(expect, 1)) return;
-  using GetCtx_t = uint8_t* (*)();
   uint8_t* ctx = get_ctx();
   void* cl = ctx ? *reinterpret_cast<void**>(ctx + kCtxCmdList) : nullptr;
   void** vt = cl ? *reinterpret_cast<void***>(cl) : nullptr;

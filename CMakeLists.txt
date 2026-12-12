@@ -151,6 +151,7 @@ if(RG_BUILD_SELFTEST)
     selftest/compose_test.cpp
     selftest/state_test.cpp
     selftest/wrap_use_test.cpp
+    selftest/flow_buffer_test.cpp
     selftest/draw_test.cpp
     selftest/hlsl_test.cpp
     selftest/reload_test.cpp

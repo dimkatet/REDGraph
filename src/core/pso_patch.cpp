@@ -1046,7 +1046,7 @@ bool attach() {
        reinterpret_cast<void**>(&g_orig_gfx_create), "PSOSubCache<graphics>::Create"},
       {kCompute, kSetupForDispatch, kCrscSetupForDispatchRet, reinterpret_cast<void*>(&d_cs_bind),
        reinterpret_cast<void**>(&g_orig_cs_bind), "GpuApi::SetupForDispatch"},
-      {kGraphics, kSetupForDraw, kDrawIndexedPrimitiveRet, reinterpret_cast<void*>(&d_gfx_bind),
+      {kGraphics, kSetupForDraw, kSetupForDrawRet, reinterpret_cast<void*>(&d_gfx_bind),
        reinterpret_cast<void**>(&g_orig_gfx_bind), "GpuApi::SetupForDraw"},
   };
   size_t done = 0;

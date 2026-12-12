@@ -40,6 +40,10 @@ namespace wrap_use_test {  // [Tests] WrapUseTest: M8 declarations (node_wrap_us
 void register_with(const rg_host* host, bool on);
 }  // namespace wrap_use_test
 
+namespace flow_buffer_test {  // [Tests] FlowBufferTest: M5 buffers (an engine buffer by name; each kind refused as the other)
+void register_with(const rg_host* host, bool on);
+}  // namespace flow_buffer_test
+
 namespace draw_test {  // [Tests] DrawTest: the graphics wing of M4 (draw subscriptions, a draw companion, a pass after)
 void register_with(const rg_host* host, bool on);
 }  // namespace draw_test

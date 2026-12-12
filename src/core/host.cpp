@@ -435,6 +435,17 @@ void* h_flow_texture(rg_handle res, uint32_t* gpuapi_id) {
 uint32_t h_flow_transition(rg_handle res, uint32_t state) {
   return own(_ReturnAddress(), clients::sFlow, res, "flow_transition") ? render_flow::flow_transition(res, state) : 0u;
 }
+void* h_flow_buffer(rg_handle res, uint32_t* gpuapi_id, uint64_t* bytes) {
+  if (own(_ReturnAddress(), clients::sFlow, res, "flow_buffer")) return render_flow::flow_buffer(res, gpuapi_id, bytes);
+  if (gpuapi_id) *gpuapi_id = 0;
+  if (bytes) *bytes = 0;
+  return nullptr;
+}
+uint32_t h_flow_buffer_transition(rg_handle res, uint32_t state) {
+  return own(_ReturnAddress(), clients::sFlow, res, "flow_buffer_transition")
+             ? render_flow::flow_buffer_transition(res, state)
+             : 0u;
+}
 __declspec(noinline) int32_t w_engine_block_find(const char* name) {
   int32_t r = RG_E_LATE;
   if (registration_open()) {
@@ -595,6 +606,8 @@ const rg_host kHost = {
     &w_mesh_proxy_subscribe,
     &w_lease_rt_scope,
     &w_mesh_proxy_stream_updates,
+    &h_flow_buffer,
+    &h_flow_buffer_transition,
 };
 
 }  // namespace
@@ -651,7 +664,7 @@ void detach_hook(uintptr_t rva) { g_sdk->hooking->Detach(g_handle, reinterpret_c
 
 uint8_t* get_ctx() {
   auto* slot0 = *reinterpret_cast<uint8_t* const*>(__readgsqword(0x58));
-  return slot0 ? *reinterpret_cast<uint8_t* const*>(slot0 + 0x198) : nullptr;
+  return slot0 && slot0[0x14] ? *reinterpret_cast<uint8_t* const*>(slot0 + 0x198) : nullptr;
 }
 
 void flush_pending_barriers(void* ctx) {
@@ -682,11 +695,7 @@ void ensure_compute_root_sig(uint8_t* ctx, bool) {
 ID3D12Resource* get_d3d_buffer(const void* ref) {
   if (!ref) return nullptr;
   const uint32_t id = *reinterpret_cast<const uint32_t*>(ref);
-  if (id - 1 > 0x7ffffffeu) return nullptr;
-  auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
-  if (!dev) return nullptr;
-  return *reinterpret_cast<ID3D12Resource* const*>(dev + rva::kBufContainer + 8 +
-                                                    static_cast<size_t>(id - 1) * rva::kBufferStride);
+  return static_cast<ID3D12Resource*>(render_flow::engine_buffer(id, nullptr));
 }
 
 void open(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
