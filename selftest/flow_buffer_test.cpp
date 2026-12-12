@@ -4,13 +4,13 @@
 //   buffer, flow_texture and flow_transition NULL / 0;
 //   61f178d4, the scene depth - a TEXTURE: flow_texture answers, flow_buffer and flow_buffer_transition NULL / 0.
 // Then the list is put in COPY_SOURCE through flow_buffer_transition and its first 256 bytes are copied to a readback
-// ring, read 4 runs later. An entry is (next << 12) | light, so every `next` must be an index inside the buffer.
-// Logged on runs 1, 60 and every 1800th -> PASS when both kinds answered every time and no entry points outside. Nothing
-// on screen.
+// ring. A slot is read and reused only after the host's direct-queue fence has passed its recording frame.
+// An entry is (next << 12) | light, so every `next` must be an index inside that copy's source buffer.
+// PASS needs both kinds, a completed readback with data, and no errors. The first error is logged immediately.
+// Nothing on screen.
 
 #include <d3d12.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdio>
 
@@ -20,15 +20,23 @@ namespace selftest::flow_buffer_test {
 namespace {
 
 constexpr uint32_t kRing = 4, kCopyBytes = 256;
-constexpr uint32_t kSentinel = 0xdeadbeefu;
 
 const rg_host* g_host = nullptr;
 rg_handle g_list = 0, g_depth = 0;
 ID3D12Resource* g_rb = nullptr;
-uint8_t* g_rb_map = nullptr;
+struct ReadbackSlot {
+  uint64_t fence = 0;  // 0 = free
+  uint64_t bytes = 0;
+};
+ReadbackSlot g_slots[kRing];
 // The wrap runs on one recording thread at a time.
 uint32_t g_runs = 0;
-uint64_t g_buffer_ok = 0, g_texture_ok = 0, g_wrong_kind = 0, g_miss = 0, g_read = 0, g_set = 0, g_outside = 0;
+uint64_t g_buffer_ok = 0, g_texture_ok = 0, g_wrong_kind = 0, g_miss = 0;
+uint64_t g_read = 0, g_set = 0, g_outside = 0, g_transition_failed = 0, g_readback_failed = 0, g_busy = 0;
+
+bool failed() {
+  return g_wrong_kind || g_miss || g_outside || g_transition_failed || g_readback_failed;
+}
 
 void on_device(void*, void* device) {
   D3D12_HEAP_PROPERTIES hp{};
@@ -39,26 +47,21 @@ void on_device(void*, void* device) {
   rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
   rd.SampleDesc.Count = 1;
   rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-  void* map = nullptr;
   if (FAILED(static_cast<ID3D12Device*>(device)->CreateCommittedResource(
-          &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_rb))) ||
-      FAILED(g_rb->Map(0, nullptr, &map))) {
-    g_host->log(RG_LOG_ERROR, "flow buffer test: readback buffer not created - test OFF");
-    return;
-  }
-  auto* p = static_cast<uint32_t*>(map);
-  for (uint32_t i = 0; i < kRing * kCopyBytes / 4; ++i) p[i] = kSentinel;
-  g_rb_map = static_cast<uint8_t*>(map);
+          &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_rb))))
+    g_host->log(RG_LOG_ERROR, "flow buffer test: readback buffer not created -> FAIL");
 }
 
 uint32_t on_lights(void*, const rg_node_info* info) {
-  if (!g_rb_map) return 0;
+  if (!g_rb) return 0;
+  const bool was_bad = failed();
   const uint32_t run = ++g_runs;
   uint32_t id = 0;
   uint64_t bytes = 0;
   auto* list = static_cast<ID3D12Resource*>(g_host->flow_buffer(g_list, &id, &bytes));
+  const bool buffer_ok = list && list->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && id && bytes;
   if (!list) ++g_miss;
-  else if (list->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && id && bytes) ++g_buffer_ok;
+  else if (buffer_ok) ++g_buffer_ok;
   else ++g_wrong_kind;
   if (g_host->flow_texture(g_list, nullptr) || g_host->flow_transition(g_list, D3D12_RESOURCE_STATE_COPY_SOURCE))
     ++g_wrong_kind;
@@ -70,35 +73,68 @@ uint32_t on_lights(void*, const rg_node_info* info) {
       g_host->flow_buffer_transition(g_depth, D3D12_RESOURCE_STATE_COPY_SOURCE))
     ++g_wrong_kind;
 
-  const uint64_t va = list ? g_host->engine_buffer_va(id, nullptr) : 0;
-  const uint64_t offset = va ? va - list->GetGPUVirtualAddress() : 0;
-  if (list && bytes >= offset + kCopyBytes &&
-      g_host->flow_buffer_transition(g_list, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
-    const uint32_t slot = (run % kRing) * kCopyBytes;
-    auto* p = reinterpret_cast<volatile uint32_t*>(g_rb_map + slot);
-    if (p[0] != kSentinel || p[1] != kSentinel) {
-      ++g_read;
-      for (uint32_t i = 0; i < kCopyBytes / 4; ++i) {
-        if (p[i]) ++g_set;
-        if (uint64_t(p[i] >> 12) * 4 >= bytes) ++g_outside;
+  const uint64_t va = buffer_ok ? g_host->engine_buffer_va(id, nullptr) : 0;
+  const uint64_t base = buffer_ok ? list->GetGPUVirtualAddress() : 0;
+  const uint64_t offset = va >= base ? va - base : 0;
+  if (buffer_ok) {
+    auto* cl = static_cast<ID3D12GraphicsCommandList*>(info->cmdlist);
+    rg_vram_stats stats{};
+    stats.struct_size = sizeof(stats);
+    if ((va && va < base) || offset > bytes || bytes - offset < kCopyBytes || !cl ||
+        cl->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT || g_host->vram_stats(&stats) ||
+        !stats.frame || stats.fence_completed == UINT64_MAX) {
+      ++g_readback_failed;
+    } else {
+      for (uint32_t i = 0; i < kRing; ++i) {
+        auto& slot = g_slots[i];
+        if (!slot.fence || stats.fence_completed < slot.fence) continue;
+        const D3D12_RANGE range{i * kCopyBytes, (i + 1) * kCopyBytes};
+        void* map = nullptr;
+        if (FAILED(g_rb->Map(0, &range, &map))) {
+          ++g_readback_failed;
+        } else {
+          ++g_read;
+          const auto* data = static_cast<const uint32_t*>(map) + range.Begin / sizeof(uint32_t);
+          for (uint32_t j = 0; j < kCopyBytes / sizeof(uint32_t); ++j) {
+            if (data[j]) ++g_set;
+            if (uint64_t(data[j] >> 12) * sizeof(uint32_t) >= slot.bytes) ++g_outside;
+          }
+          const D3D12_RANGE no_writes{0, 0};
+          g_rb->Unmap(0, &no_writes);
+        }
+        slot.fence = 0;
+      }
+      if (!g_host->flow_buffer_transition(g_list, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
+        ++g_transition_failed;
+      } else {
+        uint32_t slot = 0;
+        while (slot < kRing && g_slots[slot].fence) ++slot;
+        if (slot == kRing) {
+          ++g_busy;
+        } else {
+          cl->CopyBufferRegion(g_rb, slot * kCopyBytes, list, offset, kCopyBytes);
+          // The host signals before recording each graph. Wait for a later frame's signal on the direct queue.
+          g_slots[slot] = {stats.frame + 1, bytes - offset};
+        }
       }
     }
-    for (uint32_t i = 0; i < kCopyBytes / 4; ++i) p[i] = kSentinel;
-    static_cast<ID3D12GraphicsCommandList*>(info->cmdlist)->CopyBufferRegion(g_rb, slot, list, offset, kCopyBytes);
   }
 
-  if (run != 1 && run != 60 && run % 1800) return 0;
-  const bool bad = g_wrong_kind || g_outside;
-  const bool pass = !bad && !g_miss && g_buffer_ok && g_texture_ok && g_read;
-  char line[400];
+  const bool bad = failed();
+  if (run != 1 && run != 60 && run % 1800 && (was_bad || !bad)) return 0;
+  const bool pass = !bad && g_buffer_ok && g_texture_ok && g_read && g_set;
+  char line[512];
   std::snprintf(line, sizeof line,
                 "flow buffer test #%u: f88cec00 as a buffer ok %llu (id %u, %llu B, data at +%llu), 61f178d4 as a texture "
-                "ok %llu, wrong kind %llu, miss %llu | readbacks %llu: entries set %llu, outside the buffer %llu -> %s",
+                "ok %llu, wrong kind %llu, miss %llu | readbacks %llu: entries set %llu, outside the buffer %llu, "
+                "ring busy %llu, transition failures %llu, readback failures %llu -> %s",
                 run, static_cast<unsigned long long>(g_buffer_ok), id, static_cast<unsigned long long>(bytes),
                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(g_texture_ok),
                 static_cast<unsigned long long>(g_wrong_kind), static_cast<unsigned long long>(g_miss),
                 static_cast<unsigned long long>(g_read), static_cast<unsigned long long>(g_set),
-                static_cast<unsigned long long>(g_outside), pass ? "PASS" : bad ? "FAIL" : "WAIT");
+                static_cast<unsigned long long>(g_outside), static_cast<unsigned long long>(g_busy),
+                static_cast<unsigned long long>(g_transition_failed), static_cast<unsigned long long>(g_readback_failed),
+                bad ? "FAIL" : pass ? "PASS" : "WAIT");
   g_host->log(bad ? RG_LOG_ERROR : RG_LOG_INFO, line);
   return 0;  // a copy: no PSO, root signature or heaps touched
 }
