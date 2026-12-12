@@ -24,6 +24,8 @@
 
 #include "ui.hpp"
 
+#include <Windows.h>
+
 #include <cstdio>
 #include <string>
 
@@ -236,9 +238,26 @@ void ReadbackResult(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext:
   if (out) *out = RED4ext::CString(info.text);
 }
 
+constexpr uintptr_t kCBaseFunctionCtor = 0x30be20;
+constexpr uintptr_t kCGlobalFunctionVtable = 0x4416f90;
+constexpr uintptr_t kNativeFuncCounter = 0x4f41bc4;
+constexpr uintptr_t kGlobalNativeFuncTable = 0x4f41e30;
+
 template <typename Fn>
 RED4ext::CGlobalFunction* make(const char* name, Fn fn, const char* ret) {
-  auto* f = RED4ext::CGlobalFunction::Create(name, name, fn);
+  const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  RED4ext::Memory::RTTIFunctionAllocator allocator;
+  auto* f = allocator.Alloc<RED4ext::CGlobalFunction>();
+  if (!f) return nullptr;
+  const auto fullName = RED4ext::CNamePool::Add(name);
+  using BaseCtor_t = void (*)(void*, RED4ext::CName, RED4ext::CName, uint32_t);
+  reinterpret_cast<BaseCtor_t>(base + kCBaseFunctionCtor)(f, fullName, fullName, 3);
+  *reinterpret_cast<uintptr_t*>(f) = base + kCGlobalFunctionVtable;
+  auto* counter = reinterpret_cast<uint32_t*>(base + kNativeFuncCounter);
+  auto** table = reinterpret_cast<void**>(base + kGlobalNativeFuncTable);
+  const uint32_t idx = (*counter)++ + 0xff;
+  table[idx] = reinterpret_cast<void*>(fn);
+  f->regIndex = idx;
   f->flags = {.isNative = true, .isStatic = true};
   f->SetReturnType(ret);
   return f;

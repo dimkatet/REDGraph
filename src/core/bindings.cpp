@@ -251,11 +251,34 @@ std::atomic<uint32_t> g_fr_live{0}, g_fr_peak{0};
 std::atomic<uint64_t> g_fr_taken{0}, g_fr_full{0};
 
 using UpdateRootParams_t = uint64_t (*)(void* fr, void* ctx, uint8_t rays);
-using BindDescriptor_t = void (*)(void* fr, uint32_t type, uint32_t range, uint32_t slot,
-                                  const D3D12_CPU_DESCRIPTOR_HANDLE* h, bool force);
 UpdateRootParams_t g_orig_urp = nullptr;
-BindDescriptor_t g_bind = nullptr;
 bool g_attached = false;
+
+// Inlined in 2.51 (BindConstantBuffer1): stage a single CPU descriptor into SFrameResources.
+void bind_descriptor(uint8_t* fr, uint32_t type, uint32_t range, uint32_t slot,
+                     const D3D12_CPU_DESCRIPTOR_HANDLE* h) {
+  const auto* def = *reinterpret_cast<const uint8_t* const*>(fr + kFrDef);
+  if (!def) return;
+  const uintptr_t map = range == kRangeSrv ? kDefSrvMap : range == kRangeUav ? kDefUavMap : kDefCbvMap;
+  const uint32_t stride = range == kRangeSrv ? kDefSrvStride : range == kRangeUav ? kDefUavStride : kDefCbvStride;
+  const uint8_t bucket = def[map + type * stride + slot * 2];
+  if (bucket == 0xff) return;
+  const auto* b = def + 0x38 + static_cast<size_t>(bucket) * 16;
+  const uint32_t start_slot = *reinterpret_cast<const uint16_t*>(b + 8);
+  const uint32_t base_idx = *reinterpret_cast<const uint32_t*>(b + 4);
+  const uint32_t idx = base_idx - start_slot + slot;
+  auto& st_mask = *reinterpret_cast<uint64_t*>(fr + kFrStatic);
+  st_mask &= ~(1ull << bucket);
+  auto* table_slots = reinterpret_cast<int32_t*>(fr + 0x80);
+  auto* staging = *reinterpret_cast<uint64_t**>(fr + kFrStaging);
+  if (table_slots[bucket] >= 0) {
+    table_slots[bucket] = -1;
+  } else if (staging[idx] == h->ptr) {
+    return;
+  }
+  if (h->ptr) staging[idx] = h->ptr;
+  *reinterpret_cast<uint64_t*>(fr + 0x70) |= (1ull << bucket);
+}
 
 const char* stage_name(uint32_t s) { return s == 0 ? "VS" : s == 1 ? "PS" : "CS"; }
 char letter(uint32_t kind) { return kKinds[kind].letter; }
@@ -368,7 +391,7 @@ StageOut stage(uint8_t* fr, uint32_t gi, int32_t idx, Lease& l, uint64_t cur) {
     s->mask |= 1u << gi;
   }
   const D3D12_CPU_DESCRIPTOR_HANDLE h{static_cast<SIZE_T>(cur)};
-  g_bind(fr, g.stage, kKinds[g.kind].range, g.reg, &h, false);
+  bind_descriptor(fr, g.stage, kKinds[g.kind].range, g.reg, &h);
   l.stages.fetch_add(1, std::memory_order_relaxed);
   return kStaged;
 }
@@ -389,7 +412,7 @@ void restore(uint8_t* fr, uint32_t gi, int32_t idx) {
   }
   if (!old) return;  // never seen - cannot happen for a fully copied table; ours stays (a valid descriptor)
   const D3D12_CPU_DESCRIPTOR_HANDLE h{static_cast<SIZE_T>(old)};
-  g_bind(fr, g.stage, kKinds[g.kind].range, g.reg, &h, false);
+  bind_descriptor(fr, g.stage, kKinds[g.kind].range, g.reg, &h);
   g.restores.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1450,9 +1473,7 @@ bool needed() { return g_nleases.load() != 0; }
 void frame_tick() { g_frame.fetch_add(1, std::memory_order_relaxed); }
 
 bool attach() {
-  g_bind = reinterpret_cast<BindDescriptor_t>(g_base + kBindDescriptor);
-  if (!call_site_ok(g_base, kBindCbDescRet, kBindDescriptor) ||
-      !attach_hook(kUpdateRootParams, kSetupForDrawUrpRet, reinterpret_cast<void*>(&d_update_root_params),
+  if (!attach_hook(kUpdateRootParams, kSetupForDrawUrpRet, reinterpret_cast<void*>(&d_update_root_params),
                    reinterpret_cast<void**>(&g_orig_urp), "SFrameResources::UpdateRootParams")) {
     const uint32_t n = g_nleases.load();
     for (uint32_t i = 0; i < n; ++i) refuse_lease(g_leases[i], "UpdateRootParams did not attach / not 2.31");

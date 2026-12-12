@@ -18,10 +18,13 @@
 namespace engine_blocks {
 namespace {
 
-// 2.31 RVAs (cp2077-symbols data/names_by_address.csv, ea - 0x140000000).
-constexpr uintptr_t kUpdate3 = 0x334328;  // ?UpdateBuffer@GpuApi@@YAXUBufferRef@1@IPEBX@Z
-constexpr uintptr_t kRawCS = 0x41a780;    // ?SetComputeShaderConstsRaw@GpuApi@@YAXIPEBX@Z
-enum Fn : uint8_t { kFnUpdate3 = 0, kFnRawCS = 1, kFns = 2 };
+// 2.51 RVAs (ea - 0x140000000). CalculateSharedConstants inlined UpdateBuffer into MapBuffer + memcpy + UnmapBuffer.
+constexpr uintptr_t kMapBuffer = 0x38e9320;    // GpuApi::MapBuffer(const BufferRef*, u32, u32, u32)
+constexpr uintptr_t kUnmapBuffer = 0x38e94a0;  // GpuApi::UnmapBuffer(const BufferRef*)
+constexpr uintptr_t kCb12MapRet = 0x34ea548;   // CRenderInterface::CalculateSharedConstants -> MapBuffer
+constexpr uintptr_t kCb12UnmapRet = 0x34ea56b; // CRenderInterface::CalculateSharedConstants -> UnmapBuffer
+constexpr uintptr_t kRawCS = 0x3901bb0;        // ?SetComputeShaderConstsRaw@GpuApi@@YAXIPEBX@Z (2.51)
+enum Fn : uint8_t { kFnCb12 = 0, kFnRawCS = 1, kFns = 2 };
 
 // THE CATALOG - append only (an index is an id clients hold). name = the writing engine function (cp2077-symbols);
 // ret = the return address right after its call into the hooked GpuApi function; size = the exact byte count it
@@ -35,25 +38,27 @@ struct Entry {
 };
 const Entry kCatalog[] = {
     // 0-3: rg_engine_block of API v1 (RG_ENGINE_FOG_B6, _CLOUD_BAKE_B6, _CLOUD_WORLD_B6, _CB12) - always captured.
-    {"CRenderVolumetricFogManager::Update", kFnRawCS, 0x7f93f0, 0,
+    {"CRenderVolumetricFogManager::Update", kFnRawCS, 0x33e4d07, 0,
      "the volumetric fog CS constants (b6, SVolFogConstants)"},
-    {"CRenderNode_RenderVolumetricCloudsLighting::Execute", kFnRawCS, 0x7f3896, 0,
+    {"CRenderNode_RenderVolumetricCloudsLighting::Execute", kFnRawCS, 0x3579795, 0,
      "the volumetric clouds lighting CS constants (b6 of its self-shadow bake, 53c455b6)"},
-    {"CRenderNode_RenderVolumetricClouds::Execute", kFnRawCS, 0x7f2672, 0,
+    {"CRenderNode_RenderVolumetricClouds::Execute", kFnRawCS, 0x357a198, 0,
      "the volumetric clouds CS constants (b6, VolumetricCludsState, 192 B; 3dd31a42)"},
-    {"CRenderInterface::CalculateSharedConstants", kFnUpdate3, 0x229cf54, 2512,
+    {"CRenderInterface::CalculateSharedConstants", kFnCb12, kCb12UnmapRet, 2576,
      "the shared per-frame constants (cb12)"},
 };
 constexpr uint32_t kCount = sizeof(kCatalog) / sizeof(kCatalog[0]);
 constexpr uint32_t kLegacy = 4;      // always captured
-constexpr uint32_t kMaxBytes = 4096; // the most of one block kept (cb12 is 2512 B since 2.5)
+constexpr uint32_t kMaxBytes = 4096; // the most of one block kept (cb12 is 2576 B since 2.51)
 
-// Every parameter is declared register-wide and forwarded untouched: BufferRef is 4 bytes and trivially copyable
-// (passed in a register).
-using Update3_t = void (*)(uint64_t buf, uint64_t a, const void* data);
+using MapBuffer_t = void* (*)(const void* buf, uint32_t a2, uint32_t off, uint32_t size);
+using UnmapBuffer_t = void (*)(const void* buf);
 using RawCS_t = void (*)(uint64_t size, const void* data);
-Update3_t g_update3 = nullptr;
+MapBuffer_t g_map = nullptr;
+UnmapBuffer_t g_unmap = nullptr;
 RawCS_t g_raw_cs = nullptr;
+uintptr_t g_cb12_map_ret = 0;
+thread_local void* t_cb12_mapped = nullptr;
 
 struct Block {
   std::atomic<bool> wanted{false};
@@ -93,11 +98,26 @@ void capture(Fn fn, uintptr_t ret, const void* data, uint64_t n) {
     }
 }
 
-void d_update3(uint64_t buf, uint64_t a, const void* data) {
-  core::prof::Scope prof_scope(core::prof::kEngineBlock);
-  capture(kFnUpdate3, reinterpret_cast<uintptr_t>(_ReturnAddress()), data, a);
+void* d_map(const void* buf, uint32_t a2, uint32_t off, uint32_t size) {
+  void* p = nullptr;
+  {
+    core::prof::Pause engine;
+    p = g_map(buf, a2, off, size);
+  }
+  if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_cb12_map_ret && size == kCatalog[3].size) t_cb12_mapped = p;
+  return p;
+}
+
+void d_unmap(const void* buf) {
+  {
+    core::prof::Scope prof_scope(core::prof::kEngineBlock);
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_blocks[3].ret && t_cb12_mapped) {
+      store(3, t_cb12_mapped, kCatalog[3].size);
+      t_cb12_mapped = nullptr;
+    }
+  }
   core::prof::Pause engine;
-  g_update3(buf, a, data);
+  g_unmap(buf);
 }
 
 void d_raw_cs(uint64_t size, const void* data) {
@@ -136,24 +156,30 @@ void arm_locked(uint32_t id) {
   if (g_no_hooks || g_blocks[id].ret) return;
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const Entry& e = kCatalog[id];
-  const uintptr_t target = e.fn == kFnUpdate3 ? kUpdate3 : kRawCS;
-  if (!call_site_ok(base, e.ret, target)) {
-    g_sdk->logger->WarnF(g_handle, "engine blocks: %s - the call site is not game 2.31's, NOT captured", e.name);
+  const uintptr_t target = e.fn == kFnCb12 ? kUnmapBuffer : kRawCS;
+  if (!call_site_ok(base, e.ret, target) || (e.fn == kFnCb12 && !call_site_ok(base, kCb12MapRet, kMapBuffer))) {
+    g_sdk->logger->WarnF(g_handle, "engine blocks: %s - the call site is not game 2.51's, NOT captured", e.name);
     return;
   }
   if (!g_fn_attached[e.fn]) {
     // A jmp already in a prologue = another plugin hooked it before us (FilmGrainFix does SetComputeShaderConstsRaw).
     g_sdk->logger->InfoF(g_handle, "engine blocks: prologue byte of %s 0x%02x",
-                         e.fn == kFnUpdate3 ? "UpdateBuffer" : "SetComputeShaderConstsRaw",
+                         e.fn == kFnCb12 ? "UnmapBuffer" : "SetComputeShaderConstsRaw",
                          *reinterpret_cast<const uint8_t*>(base + target));
-    const bool ok = e.fn == kFnUpdate3
-                        ? g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
-                                                 reinterpret_cast<void*>(&d_update3), reinterpret_cast<void**>(&g_update3))
-                        : g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
-                                                 reinterpret_cast<void*>(&d_raw_cs), reinterpret_cast<void**>(&g_raw_cs));
+    bool ok = false;
+    if (e.fn == kFnCb12) {
+      g_cb12_map_ret = base + kCb12MapRet;
+      ok = g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + kMapBuffer), reinterpret_cast<void*>(&d_map),
+                                  reinterpret_cast<void**>(&g_map)) &&
+           g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + kUnmapBuffer),
+                                  reinterpret_cast<void*>(&d_unmap), reinterpret_cast<void**>(&g_unmap));
+    } else {
+      ok = g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
+                                  reinterpret_cast<void*>(&d_raw_cs), reinterpret_cast<void**>(&g_raw_cs));
+    }
     if (!ok) {
       g_sdk->logger->WarnF(g_handle, "engine blocks: %s did not attach - %s NOT captured",
-                           e.fn == kFnUpdate3 ? "UpdateBuffer" : "SetComputeShaderConstsRaw", e.name);
+                           e.fn == kFnCb12 ? "MapBuffer/UnmapBuffer" : "SetComputeShaderConstsRaw", e.name);
       return;
     }
     g_fn_attached[e.fn] = true;
@@ -195,9 +221,12 @@ void attach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
 void detach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
   std::lock_guard<std::mutex> lock(g_attach_mutex);
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-  if (g_fn_attached[kFnUpdate3]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kUpdate3));
+  if (g_fn_attached[kFnCb12]) {
+    if (g_unmap) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kUnmapBuffer));
+    if (g_map) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kMapBuffer));
+  }
   if (g_fn_attached[kFnRawCS]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kRawCS));
-  g_fn_attached[kFnUpdate3] = g_fn_attached[kFnRawCS] = false;
+  g_fn_attached[kFnCb12] = g_fn_attached[kFnRawCS] = false;
   for (Block& b : g_blocks) b.ret = 0;
 }
 

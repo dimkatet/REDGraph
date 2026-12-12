@@ -563,7 +563,7 @@ uint32_t morph_buffer(uintptr_t proxy) {
 }
 
 uint8_t* recording_context() {
-  return reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+  return get_command_list_context();
 }
 
 template <typename T>

@@ -46,7 +46,16 @@ using GetResource_t = uint32_t* (*)(const void* data, uint32_t* out, const uint3
 using HandleRequest_t = bool (*)(void* data, const void* request, uint8_t thread);
 using GetCtx_t = void* (*)();
 using Transition_t = void (*)(void* cl_ctx, uint32_t texture, uint32_t state, uint32_t subresource);
-using Flush_t = void (*)(void* cl_ctx);
+void flush_pending_barriers(void* cl_ctx) {
+  auto* ctx = static_cast<uint8_t*>(cl_ctx);
+  uint32_t count = 0;
+  std::memcpy(&count, ctx + kCtxPendingBarrierCount, 4);
+  if (!count) return;
+  auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList);
+  const auto* barriers = *reinterpret_cast<const D3D12_RESOURCE_BARRIER* const*>(ctx + kCtxPendingBarriers);
+  if (cl && barriers) cl->ResourceBarrier(count, barriers);
+  std::memset(ctx + kCtxPendingBarrierCount, 0, 4);
+}
 struct DescRange {
   ID3D12DescriptorHeap* heap;
   uint32_t offset, count;
@@ -57,9 +66,9 @@ using RestoreState_t = void (*)(ID3D12GraphicsCommandList* cl);
 Process_t g_orig = nullptr;
 GetResource_t g_get_resource = nullptr;
 HandleRequest_t g_handle_request = nullptr;
+HandleRequest_t g_declare_request = nullptr;
 GetCtx_t g_get_ctx = nullptr;
 Transition_t g_transition = nullptr;
-Flush_t g_flush = nullptr;
 AllocateRange_t g_allocate_range = nullptr;
 RestoreState_t g_restore_state = nullptr;
 std::atomic<uint64_t> g_desc_allocs{0}, g_desc_fails{0};
@@ -68,7 +77,9 @@ std::atomic<uint64_t> g_desc_own_bind{0};
 bool g_attached = false;
 std::atomic<bool> g_want{false};
 HandleRequest_t g_orig_request = nullptr;  // the detour's trampoline (g_handle_request = the hooked entry)
+HandleRequest_t g_orig_declare_request = nullptr;
 bool g_req_attached = false;
+bool g_declare_req_attached = false;
 std::atomic<bool> g_want_req{false};
 thread_local FlowRecord* t_rec = nullptr;
 thread_local const void* t_node = nullptr;
@@ -223,6 +234,23 @@ Res* res_of(rg_handle h) {
   return h > 0 && static_cast<uint32_t>(h) <= g_nr.load(std::memory_order_acquire) ? &g_r[h - 1] : nullptr;
 }
 
+bool d_declare_request(void* data, const void* request, uint8_t thread) {
+  prof::Scope prof_scope(prof::kRequest);
+  const auto* req = static_cast<const uint8_t*>(request);
+  if (req && graph_probe::census()) graph_probe::on_request(data, req);
+  if (FlowRecord* r = t_rec; r && req) {
+    if (r->n < FlowRecord::kMax) {
+      std::memcpy(r->req[r->n], req, FlowRecord::kSize);
+      r->thread[r->n] = thread;
+      ++r->n;
+    } else {
+      r->overflow = true;
+    }
+  }
+  prof::Pause engine;
+  return g_orig_declare_request(data, request, thread);
+}
+
 // The one funnel of every RenderFlow request: the census sees it, a removal records its node's declaration run.
 bool d_request(void* data, const void* request, uint8_t thread) {
   prof::Scope prof_scope(prof::kRequest);
@@ -345,9 +373,9 @@ bool attach() {
   if (!g_want.load()) return false;
   g_get_resource = reinterpret_cast<GetResource_t>(g_base + kFlowGetTexture);
   g_handle_request = reinterpret_cast<HandleRequest_t>(g_base + kFlowHandleRequest);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_declare_request = reinterpret_cast<HandleRequest_t>(g_base + kFlowDeclareRequest);
+  g_get_ctx = reinterpret_cast<GetCtx_t>(&get_command_list_context);
   g_transition = reinterpret_cast<Transition_t>(g_base + kTransitionTexture);
-  g_flush = reinterpret_cast<Flush_t>(g_base + kFlushPendingBarriers);
   g_allocate_range = reinterpret_cast<AllocateRange_t>(g_base + kAllocateRange);
   g_restore_state = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_attached = attach_hook(kNodeProcess, kGroupProcessRet, reinterpret_cast<void*>(&d_process),
@@ -356,9 +384,13 @@ bool attach() {
   if (g_attached)
     g_job_attached = attach_hook(kDispatcherRunJob, kJobRunJobRet, reinterpret_cast<void*>(&d_runjob),
                                  reinterpret_cast<void**>(&g_orig_runjob), "job::Dispatcher::RunJob");
-  if (g_attached && (g_want_req.load() || graph_probe::census()))
+  if (g_attached && (g_want_req.load() || graph_probe::census())) {
     g_req_attached = attach_hook(kFlowHandleRequest, kFlowAccessRet, reinterpret_cast<void*>(&d_request),
                                  reinterpret_cast<void**>(&g_orig_request), "SRenderFlowInternalData::HandleRequest");
+    g_declare_req_attached = attach_hook(kFlowDeclareRequest, kFlowDeclareRet, reinterpret_cast<void*>(&d_declare_request),
+                                         reinterpret_cast<void**>(&g_orig_declare_request),
+                                         "SRenderFlowInternalData::DeclareRequest");
+  }
   // A name looked up that nobody publishes: its flow_texture stays NULL and the engine ignores its node_use.
   for (uint32_t i = 0; i < g_nr.load(); ++i) {
     if (g_r[i].origin != kByName) continue;
@@ -378,6 +410,8 @@ bool attach() {
 
 void detach() {
   fg_rebind::detach();
+  if (g_declare_req_attached) detach_hook(kFlowDeclareRequest);
+  g_declare_req_attached = false;
   if (g_req_attached) detach_hook(kFlowHandleRequest);
   g_req_attached = false;
   if (g_job_attached) detach_hook(kDispatcherRunJob);  // records still in flight finish through the thunk
@@ -573,7 +607,7 @@ void clear_texture(uint32_t id, uint32_t tag, const float v[4]) {
     h.ptr += SIZE_T(g_dsv_next.fetch_add(1, std::memory_order_relaxed) % kClearRing) * g_dsv_inc;
     g_cdev->CreateDepthStencilView(res, &vd, h);
     g_transition(cl_ctx, id, D3D12_RESOURCE_STATE_DEPTH_WRITE, 0xffffffffu);
-    g_flush(cl_ctx);
+    flush_pending_barriers(cl_ctx);
     const bool stencil = vd.Format == DXGI_FORMAT_D24_UNORM_S8_UINT || vd.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     cl->ClearDepthStencilView(h, stencil ? D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL : D3D12_CLEAR_FLAG_DEPTH,
                               v[0], static_cast<UINT8>(v[1]), 0, nullptr);
@@ -595,7 +629,7 @@ void clear_texture(uint32_t id, uint32_t tag, const float v[4]) {
     h.ptr += SIZE_T(g_rtv_next.fetch_add(1, std::memory_order_relaxed) % kClearRing) * g_rtv_inc;
     g_cdev->CreateRenderTargetView(res, &vd, h);
     g_transition(cl_ctx, id, D3D12_RESOURCE_STATE_RENDER_TARGET, 0xffffffffu);
-    g_flush(cl_ctx);
+    flush_pending_barriers(cl_ctx);
     cl->ClearRenderTargetView(h, v, 0, nullptr);
   }
   if (g_cleared.fetch_add(1, std::memory_order_relaxed) == 0)
@@ -727,14 +761,18 @@ uint32_t flow_hash(rg_handle h) {
 void request(const void* node_ctx, uint8_t type, uint32_t name_hash, const void* payload, uint32_t size) {
   const auto* ctx = static_cast<const uint8_t*>(node_ctx);
   auto* data = const_cast<uint8_t*>(flow_data(ctx));
-  if (!data || !g_handle_request) return;
+  if (!data) return;
   alignas(8) uint8_t req[kFlowRequestSize] = {};
   req[0] = type;
   req[1] = rd<uint8_t>(ctx, kNodeCtxFlowThread);
   const uint32_t tag = tag_of(ctx, name_hash);
   std::memcpy(req + 4, &tag, 4);
   if (payload) std::memcpy(req + kFlowRequestPayload, payload, size < kFlowDescSize ? size : kFlowDescSize);
-  g_handle_request(data, req, req[1]);
+  if (data[kFlowPhase] == kFlowPhaseDeclare) {
+    if (g_declare_request) g_declare_request(data, req, req[1]);
+  } else if (g_handle_request) {
+    g_handle_request(data, req, req[1]);
+  }
 }
 
 namespace {
@@ -777,7 +815,7 @@ uint32_t flow_transition(rg_handle h, uint32_t d3d12_state) {
   void* cl_ctx = id ? g_get_ctx() : nullptr;
   if (!cl_ctx) return 0;
   g_transition(cl_ctx, id, d3d12_state, 0xffffffffu);
-  g_flush(cl_ctx);
+  flush_pending_barriers(cl_ctx);
   return 1;
 }
 
@@ -799,7 +837,7 @@ bool transition_here(uint32_t id, uint32_t d3d12_state) {
   void* cl_ctx = id && g_transition ? g_get_ctx() : nullptr;
   if (!cl_ctx) return false;
   g_transition(cl_ctx, id, d3d12_state, 0xffffffffu);
-  g_flush(cl_ctx);
+  flush_pending_barriers(cl_ctx);
   return true;
 }
 

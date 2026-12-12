@@ -359,7 +359,7 @@ void register_with(const rg_host* host, bool on, bool runtime_hlsl) {
     host->log(RG_LOG_ERROR, "lease tex test: the host is older than view_create_texture - not run");
     return;
   }
-  static constexpr auto kLutCs = hash_literal::hash_from_hex("e1c6df2fe4f82e7992a8a1e4d66df9d5");  // ACES2019, 2.5
+  static constexpr auto kLutCs = hash_literal::hash_from_hex("2d0bdc73f568fb658b2719df4b8c90b7");  // ACES2019, 2.51
   rg_blob cs{lease_tex::kCSBytes, lease_tex::kCSSize};
   if (runtime_hlsl) {
     cs = runtime_blob(host);

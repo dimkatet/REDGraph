@@ -462,7 +462,7 @@ std::string parse(Req& r) {
 
 void copy_at(Req& r, ID3D12Resource* res, uint32_t id) {
   ID3D12Device* dev = device();
-  const uint8_t* lctx = static_cast<const uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
+  const uint8_t* lctx = e231::get_command_list_context();
   auto* cl = lctx ? *reinterpret_cast<ID3D12GraphicsCommandList* const*>(lctx + e231::kCtxCmdList) : nullptr;
   if (!dev || !cl) return fail(r, "no engine device / no command list bound at the node");
   const D3D12_RESOURCE_DESC d = res->GetDesc();
@@ -1114,7 +1114,7 @@ void blas_copy(Req& r, ID3D12GraphicsCommandList* cl, const uint8_t* d, uint64_t
     call.geos.push_back(x);
   }
   if (call.geos.empty()) return;
-  auto* ctx = reinterpret_cast<uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
+  auto* ctx = e231::get_command_list_context();
   if (!ctx || *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + e231::kCtxCmdList) != cl) {
     ++r.blas_refused;  // the build's list is not this thread's context: its state could not be restored
     if (!g_blas_ctx_logged.exchange(true))

@@ -38,9 +38,8 @@ namespace {
 
 using namespace e231;
 
-using DispatchCompute_t = void (*)(uint32_t x, uint32_t y, uint32_t z, uint32_t cu);
-using DispatchIndirect_t = void (*)();
-using GetD3DBuffer_t = ID3D12Resource* (*)(const uint32_t* buffer_ref);
+using DispatchCompute_t = void (*)(void* self, uint32_t x, uint32_t y, uint32_t z);
+using DispatchIndirect_t = void (*)(void* self);
 using GetCtx_t = uint8_t* (*)();
 using RestoreState_t = void (*)(ID3D12GraphicsCommandList* cl);
 DispatchCompute_t g_orig_dispatch = nullptr;
@@ -48,7 +47,17 @@ DispatchIndirect_t g_orig_indirect = nullptr;
 GetCtx_t g_get_ctx = nullptr;
 RestoreState_t g_restore = nullptr;
 bool g_attached = false, g_indirect_attached = false;
-GetD3DBuffer_t g_get_d3d_buffer = nullptr;
+
+ID3D12Resource* get_d3d_buffer(const uint32_t* ref) {
+  if (!ref) return nullptr;
+  const uint32_t id = *ref;
+  if (id == 0 || id > kTexSlots) return nullptr;
+  const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+  if (!dev) return nullptr;
+  const uint8_t* h = dev + kBufContainer + kTexHandles + size_t(id - 1) * kBufferStride;
+  if (*reinterpret_cast<const int32_t*>(h) < 0) return nullptr;
+  return *reinterpret_cast<ID3D12Resource* const*>(h + kBufResource);
+}
 
 constexpr uint32_t kMaxPasses = core::kMaxPassesLimit;  // RG_MAX_PASSES (limits.hpp)
 const char* g_pass_names[kMaxPasses];
@@ -169,22 +178,22 @@ void after_engine_dispatch(const rg_dispatch_info& info) {
   if (t_after.set) run_after(ctx);  // after the companion: a pass may read what it wrote
 }
 
-void d_dispatch(uint32_t x, uint32_t y, uint32_t z, uint32_t cu) {
+void d_dispatch(void* self, uint32_t x, uint32_t y, uint32_t z) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_dispatch(x, y, z, cu);
+    g_orig_dispatch(self, x, y, z);
   }
   after_engine_dispatch({x, y, z, 0});
 }
 
-void d_dispatch_indirect() {
+void d_dispatch_indirect(void* self) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_indirect();
+    g_orig_indirect(self);
   }
   after_engine_dispatch({0, 0, 0, RG_DISPATCH_INDIRECT});
 }
@@ -238,7 +247,7 @@ void issue_draw(uint8_t* ctx, void* list, const rg_draw_info& d) {
       const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
       auto* sig = *reinterpret_cast<ID3D12CommandSignature* const*>(
           dev + (d.kind == RG_DRAW_INDEXED_INDIRECT ? kCmdSigDrawIndexed : kCmdSigDraw));
-      ID3D12Resource* args = g_get_d3d_buffer(reinterpret_cast<const uint32_t*>(ctx + kCtxIndirectArgs));
+      ID3D12Resource* args = get_d3d_buffer(reinterpret_cast<const uint32_t*>(ctx + kCtxIndirectArgs));
       uint32_t offset;
       std::memcpy(&offset, ctx + kCtxIndirectOffset, 4);
       if (sig && args) cl->ExecuteIndirect(sig, 1, args, offset, nullptr, 0);
@@ -556,20 +565,21 @@ bool needed(bool companions) {
 }
 
 bool attach() {
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = reinterpret_cast<GetCtx_t>(&get_command_list_context);
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
-  g_attached = attach_hook(kDispatchCompute, kRenderShaderComputeRet, reinterpret_cast<void*>(&d_dispatch),
-                           reinterpret_cast<void**>(&g_orig_dispatch), "GpuApi::DispatchCompute");
+  g_attached = attach_hook_head(kDispatchCompute, kDispatchComputeHead, sizeof kDispatchComputeHead,
+                                reinterpret_cast<void*>(&d_dispatch), reinterpret_cast<void**>(&g_orig_dispatch),
+                                "CRenderShaderCompute::Dispatch");
   if (g_attached)
-    g_indirect_attached = attach_hook(kDispatchIndirectCompute, kRenderShaderComputeIndirectRet,
-                                      reinterpret_cast<void*>(&d_dispatch_indirect),
-                                      reinterpret_cast<void**>(&g_orig_indirect), "GpuApi::DispatchIndirectCompute");
+    g_indirect_attached = attach_hook_head(
+        kDispatchIndirectCompute, kDispatchIndirectComputeHead, sizeof kDispatchIndirectComputeHead,
+        reinterpret_cast<void*>(&d_dispatch_indirect), reinterpret_cast<void**>(&g_orig_indirect),
+        "CRenderShaderCompute::DispatchIndirect");
   g_sdk->logger->InfoF(g_handle, "pso swap: companions / after-dispatch passes / subscriptions %s%s",
                        g_attached ? "ATTACHED (DispatchCompute post-hook)" : "NOT attached",
                        !g_attached ? "" : g_indirect_attached ? " + DispatchIndirectCompute post-hook"
                                                               : " - indirect dispatches NOT seen");
   if (has_draw_subs() || readback::on()) {
-    g_get_d3d_buffer = reinterpret_cast<GetD3DBuffer_t>(g_base + kGetD3DBuffer);
     uint32_t ok = 0;
     for (DrawHook& k : g_draw_hooks) ok += (k.attached = attach_hook(k.rva, k.ret, k.detour, k.orig, k.name)) ? 1u : 0u;
     const uint32_t all = sizeof(g_draw_hooks) / sizeof(g_draw_hooks[0]);

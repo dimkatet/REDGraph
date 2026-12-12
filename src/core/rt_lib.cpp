@@ -155,6 +155,73 @@ std::atomic<uint64_t> g_said_dup{0}, g_said_noswap{0};
 
 void append_hit_groups(uint8_t* arr);
 
+using DevCreateSO_t = HRESULT(STDMETHODCALLTYPE*)(ID3D12Device5*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
+DevCreateSO_t g_orig_dev_so = nullptr;
+std::once_flag g_dev_so_once;
+
+HRESULT STDMETHODCALLTYPE d_dev_create_so(ID3D12Device5* dev, const D3D12_STATE_OBJECT_DESC* desc, REFIID riid,
+                                          void** ppOut) {
+  AddCtx& c = t_add;
+  if (!c.armed || !desc || !desc->pSubobjects || !desc->NumSubobjects)
+    return g_orig_dev_so(dev, desc, riid, ppOut);
+  D3D12_STATE_SUBOBJECT arr[kSubobjectMax];
+  uint32_t count = 0;
+  auto push = [&](const D3D12_STATE_SUBOBJECT& s) {
+    if (count < kSubobjectMax) arr[count++] = s;
+  };
+  auto append_hgs = [&]() {
+    for (uint32_t i = 0; i < c.nhg; ++i) {
+      if (count + 2 + c.reserve > kSubobjectMax) break;
+      HgAdd& a = c.hgs[i];
+      push({D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &a.lib});
+      push({D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP, &a.desc});
+      c.hg_added |= 1u << i;
+    }
+  };
+  for (uint32_t s = 0; s < desc->NumSubobjects; ++s) {
+    const D3D12_STATE_SUBOBJECT* sub = &desc->pSubobjects[s];
+    if (c.seen && c.hg_wait && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_HIT_GROUP) {
+      push(*sub);
+      if (--c.hg_wait == 0) append_hgs();
+    } else if (!c.seen && sub->Type == D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY) {
+      c.seen = true;
+      if (c.swap >= 0) {
+        push({D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.swap_desc});
+        c.swapped = true;
+      } else {
+        push(*sub);
+      }
+      for (uint32_t i = 0; i < c.n; ++i) {
+        if (count >= kSubobjectMax) break;
+        push({D3D12_STATE_SUBOBJECT_TYPE_DXIL_LIBRARY, &c.libs[i].desc});
+        c.added |= 1u << i;
+      }
+      if (c.nhg && !c.hg_wait) append_hgs();
+    } else {
+      push(*sub);
+    }
+  }
+  D3D12_STATE_OBJECT_DESC mod = *desc;
+  mod.NumSubobjects = count;
+  mod.pSubobjects = arr;
+  return g_orig_dev_so(dev, &mod, riid, ppOut);
+}
+
+void hook_dev_create_so_once() {
+  std::call_once(g_dev_so_once, [] {
+    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+    auto* dev = data ? *reinterpret_cast<void* const*>(data + kDeviceInData) : nullptr;
+    void** vt = dev ? *reinterpret_cast<void***>(dev) : nullptr;
+    if (!vt) return;
+    constexpr size_t kSlotCreateStateObject = 62;  // ID3D12Device5::CreateStateObject (0x1f0 / 8)
+    DWORD old = 0;
+    if (!VirtualProtect(&vt[kSlotCreateStateObject], sizeof(void*), PAGE_READWRITE, &old)) return;
+    g_orig_dev_so = reinterpret_cast<DevCreateSO_t>(vt[kSlotCreateStateObject]);
+    InterlockedExchangePointer(&vt[kSlotCreateStateObject], reinterpret_cast<void*>(&d_dev_create_so));
+    VirtualProtect(&vt[kSlotCreateStateObject], sizeof(void*), old, &old);
+  });
+}
+
 void d_sub(uint8_t* arr, const D3D12_STATE_SUBOBJECT* sub) {
   AddCtx& c = t_add;
   // Our hit groups go in after the ENGINE's last: its own subobject order stays as it was.
@@ -876,11 +943,15 @@ void forget_slot(const void* slot);  // below, with the identifier cache
 void lss_apply_once();               // below, with the NvAPI pipeline options (LSS): once, at the first state object
 void note_pipeline_options(const void* out, const uint32_t* in);  // below: the options a pipeline was created under
 
+void maybe_hook_props(void* out);
+
 bool d_create(void* out, const uint32_t* in) {
+  if (g_sub_attached) hook_dev_create_so_once();
   t_baked = 0;
   lss_apply_once();  // LSS (RG_HIT_GROUP_LSS): the host's own NvAPI pipeline options, before the first state object
   forget_slot(out);  // `out` is the state-object slot DispatchRays reads (rt_entry): its cached identifiers go
   const bool ok = create(out, in);
+  if (ok) maybe_hook_props(out);
   forget_slot(out);  // and anything cached while it was being built
   if (ok) note_entry(out, t_baked);
   if (ok) note_pipeline_options(out, in);
@@ -1048,7 +1119,7 @@ uint32_t time_rays(uint32_t so, uint32_t group, ID3D12GraphicsCommandList** cl_o
   const uint8_t* entry = rt_entry(so, &id);
   const uint64_t libs = entry ? libs_at(entry) : 0;
   if (!libs) return 0;
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = get_command_list_context();
   if (!ctx) return 0;
   gpu_timing::Kind kind = gpu_timing::kRaysLib;
   unsigned long first = 0;
@@ -1144,7 +1215,7 @@ bool mark_create() {
 
 // The engine's list of the current thread as ID3D12GraphicsCommandList2 (WriteBufferImmediate); nullptr = none.
 ID3D12GraphicsCommandList2* mark_list() {
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = get_command_list_context();
   auto* cl = ctx ? *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList) : nullptr;
   ID3D12GraphicsCommandList2* cl2 = nullptr;
   if (cl && FAILED(cl->QueryInterface(IID_PPV_ARGS(&cl2)))) cl2 = nullptr;
@@ -1587,7 +1658,14 @@ void d_rays(uint32_t so, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uin
   t_ran = false;
   t_undelivered = false;
   bindings::rt_begin();
-  if (g_gsgi_attached && g_nvar.load(std::memory_order_relaxed)) arm_variant(so, a4);
+  if (g_gsgi_attached && g_nvar.load(std::memory_order_relaxed)) {
+    uint32_t id = 0;
+    if (const uint8_t* entry = rt_entry(so, &id)) {
+      auto* dev = *reinterpret_cast<uint8_t* const*>(g_base + kDeviceData);
+      if (dev && id) maybe_hook_props(dev + kRtStateObjects + size_t(id - 1) * kRtStateObjectStride);
+    }
+    arm_variant(so, a4);
+  }
   const Var* const armed = t_ovr.set ? t_ovr.v : nullptr;
   ID3D12GraphicsCommandList* tcl = nullptr;
   const uint32_t timed = gpu_timing::active() ? time_rays(so, a4, &tcl) : 0;
@@ -1626,6 +1704,10 @@ void forget_slot(const void* slot) {
   ReleaseSRWLockExclusive(&g_ids_lock);
 }
 
+using GetShaderId_t = void*(STDMETHODCALLTYPE*)(ID3D12StateObjectProperties*, LPCWSTR);
+GetShaderId_t g_orig_get_shader_id = nullptr;
+SRWLOCK g_props_vt_lock = SRWLOCK_INIT;
+
 const void* identifier(const void* slot, ID3D12StateObjectProperties* props, const Var& v) {
   AcquireSRWLockShared(&g_ids_lock);
   const void* ident = nullptr;
@@ -1633,12 +1715,78 @@ const void* identifier(const void* slot, ID3D12StateObjectProperties* props, con
     if (g_ids[i].slot == slot && g_ids[i].props == props && g_ids[i].var == &v) ident = g_ids[i].ident;
   ReleaseSRWLockShared(&g_ids_lock);
   if (ident) return ident;
-  ident = props->GetShaderIdentifier(v.variant);
+  ident = g_orig_get_shader_id ? g_orig_get_shader_id(props, v.variant) : props->GetShaderIdentifier(v.variant);
   if (!ident) return nullptr;
   AcquireSRWLockExclusive(&g_ids_lock);
   if (g_nids < kIdCache) g_ids[g_nids++] = {slot, props, &v, ident};  // full: no cache, still correct
   ReleaseSRWLockExclusive(&g_ids_lock);
   return ident;
+}
+
+void* STDMETHODCALLTYPE d_get_shader_id(ID3D12StateObjectProperties* props, LPCWSTR name) {
+  Override& o = t_ovr;
+  if (o.set) {
+    o.set = false;
+    Var& v = *o.v;
+    char why[128];
+    const uint64_t checks = g_deliv_checks.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (!bindings::rt_delivered(1ull << v.lib, why, sizeof why)) {
+      t_undelivered = true;
+      v.undelivered.fetch_add(1, std::memory_order_relaxed);
+      const uint64_t f = g_deliv_fail.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (f <= 16 || (f & (f - 1)) == 0) {
+        const void* node = render_flow::current_node();
+        const char* nn = node ? RED4ext::CName(render_flow::node_name_hash(node)).ToString() : nullptr;
+        g_sdk->logger->ErrorF(g_handle, "rt variant: %s - %s, node %s, thread %lu: the ENGINE's raygen ran this "
+                              "dispatch instead (#%llu of %llu hand-outs; the first 16 and every 2^n logged)", v.label,
+                              why, nn && *nn ? nn : "(none)", static_cast<unsigned long>(GetCurrentThreadId()),
+                              static_cast<unsigned long long>(f), static_cast<unsigned long long>(checks));
+      }
+      return g_orig_get_shader_id(props, name);
+    }
+    if ((checks & (checks - 1)) == 0 && (checks == 1 || checks >= 1024)) {
+      char st[200], cnt[600];
+      bindings::rt_state_text(st, sizeof st);
+      bindings::rt_counts_text(cnt, sizeof cnt);
+      g_sdk->logger->InfoF(g_handle, "rt variant: lease delivery checked at %llu hand-outs (%llu failed); this one %s; "
+                           "%s", static_cast<unsigned long long>(checks),
+                           static_cast<unsigned long long>(g_deliv_fail.load()), st, cnt);
+    }
+    auto* dev = *reinterpret_cast<uint8_t* const*>(g_base + kDeviceData);
+    const uint8_t* slot = dev ? dev + kRtStateObjects + size_t(o.id - 1) * kRtStateObjectStride : nullptr;
+    const void* ident = props ? identifier(slot, props, v) : nullptr;
+    if (ident) {
+      t_ran = true;
+      if (v.swapped.fetch_add(1, std::memory_order_relaxed) == 0)
+        g_sdk->logger->InfoF(g_handle, "rt variant: %s - first dispatch RUNS the variant (state object %u, group %u)",
+                             v.label, o.id, o.group);
+      return const_cast<void*>(ident);
+    }
+    v.missing.fetch_add(1, std::memory_order_relaxed);
+    if (!v.said_missing.exchange(true))
+      g_sdk->logger->WarnF(g_handle, "rt variant: %s - the state object (%u) has NO such export - the engine's raygen "
+                           "ran (logged once, counted in missing)", v.label, o.id);
+  }
+  return g_orig_get_shader_id(props, name);
+}
+
+void maybe_hook_props(void* out) {
+  if (!g_gsgi_attached || !out) return;
+  void* props = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(out) + kRtEntryProps);
+  void** vt = props ? *reinterpret_cast<void***>(props) : nullptr;
+  if (!vt) return;
+  constexpr size_t kSlotGetShaderIdentifier = 3;  // ID3D12StateObjectProperties::GetShaderIdentifier
+  if (vt[kSlotGetShaderIdentifier] == reinterpret_cast<void*>(&d_get_shader_id)) return;
+  AcquireSRWLockExclusive(&g_props_vt_lock);
+  if (vt[kSlotGetShaderIdentifier] != reinterpret_cast<void*>(&d_get_shader_id)) {
+    DWORD old = 0;
+    if (VirtualProtect(&vt[kSlotGetShaderIdentifier], sizeof(void*), PAGE_READWRITE, &old)) {
+      if (!g_orig_get_shader_id) g_orig_get_shader_id = reinterpret_cast<GetShaderId_t>(vt[kSlotGetShaderIdentifier]);
+      InterlockedExchangePointer(&vt[kSlotGetShaderIdentifier], reinterpret_cast<void*>(&d_get_shader_id));
+      VirtualProtect(&vt[kSlotGetShaderIdentifier], sizeof(void*), old, &old);
+    }
+  }
+  ReleaseSRWLockExclusive(&g_props_vt_lock);
 }
 
 const void* d_gsgi(uint32_t id, uint32_t group) {
@@ -2222,8 +2370,7 @@ void attach_rays(bool census, bool timing) {
   if (g_marks_on) attach_as();
   else if (probe) attach_tlas_probe();
   if (g_rays_attached && variants)
-    g_gsgi_attached = attach_hook(kGetShaderGroupIdentifier, kGpuDispatchRaysGsgiRet, reinterpret_cast<void*>(&d_gsgi),
-                                  reinterpret_cast<void**>(&g_orig_gsgi), "GpuApi::GetShaderGroupIdentifier");
+    g_gsgi_attached = true;  // hooked via ID3D12StateObjectProperties::GetShaderIdentifier in d_create
   g_sdk->logger->InfoF(g_handle, "rt swap: DispatchRays %s - census rows %s, raygen variants %s (%u)",
                        g_rays_attached ? "HOOKED" : "NOT hooked", g_rays_census ? "on" : "off",
                        g_gsgi_attached ? "ON" : (variants ? "NOT attached" : "none"), g_nvar.load());
@@ -2237,7 +2384,7 @@ bool attach_nv_census() {
 }
 
 void detach_rays() {
-  if (g_gsgi_attached) detach_hook(kGetShaderGroupIdentifier);
+  if (g_gsgi_attached) g_gsgi_attached = false;
   if (g_rays_attached) detach_hook(kDispatchRays);
   if (g_marks_on) ::crash_log::set_extra_dump(nullptr);
   detach_as();
@@ -2306,8 +2453,7 @@ bool attach() {
     return false;
   g_attached = true;
   if (g_n.load() || g_nhg.load())
-    g_sub_attached = attach_hook(kSubobjectAdd, kSubobjectAddLibRet, reinterpret_cast<void*>(&d_sub),
-                                 reinterpret_cast<void**>(&g_orig_sub), "the state-object creator's subobject append");
+    g_sub_attached = true;  // hooked via ID3D12Device5::CreateStateObject in d_create
   if (g_nhg.load())
     g_sdk->logger->InfoF(g_handle, "rt hit group: %u hit group(s) - %s", g_nhg.load(),
                          g_sub_attached ? "ADDED to the engine's collections by payload size" : "NOT used (hook failed)");
@@ -2336,7 +2482,7 @@ void detach() {
   }
   g_pso_attached = false;
   g_driver_pso = nullptr;
-  if (g_sub_attached) detach_hook(kSubobjectAdd);
+  if (g_sub_attached) g_sub_attached = false;
   if (g_attached) detach_hook(kCreateStateObject);
   g_attached = g_sub_attached = false;
 }

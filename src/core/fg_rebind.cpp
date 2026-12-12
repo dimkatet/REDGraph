@@ -16,14 +16,12 @@ namespace {
 
 using namespace e231;
 
-constexpr uintptr_t kApplyDlssVtable = 0x3219980;
-constexpr uintptr_t kFgPrepare = 0x22883e0;
-constexpr uintptr_t kFgPrepareEnabled = 0x2288250;
-constexpr uintptr_t kFgPrepareEnabledRet = 0x2288409;
-constexpr uintptr_t kFgPrepareRet = 0x2287883;
-constexpr uintptr_t kFgDispatch = 0x22887ed;
-constexpr uintptr_t kRestoreEnsureComputeRet = 0x2fa52af;
-constexpr uintptr_t kRestoreBindHeapsRet = 0x2fa52da;
+constexpr uintptr_t kApplyDlssVtable = 0x49a2b78;
+constexpr uintptr_t kFgPrepare = 0x346a830;
+constexpr uintptr_t kFgPrepareRet = 0x346bb4f;
+constexpr uintptr_t kFgDispatch = 0x346aec3;
+constexpr uintptr_t kRestoreEnsureComputeRet = 0x38e338d;
+constexpr uintptr_t kRestoreBindHeapsRet = 0x38e33ea;
 
 using PrepareFn = void (*)(void*, const void*, uint32_t, uint32_t, uint32_t);
 PrepareFn g_prepare = nullptr;
@@ -43,7 +41,7 @@ uint32_t render_frame() {
 
 bool matches(const Recording& recording) {
   if (!recording.list || render_frame() != recording.frame) return false;
-  auto* ctx = reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+  auto* ctx = get_command_list_context();
   return ctx == recording.ctx && *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList) == recording.list;
 }
 
@@ -60,7 +58,8 @@ void prepare(void* fsr, const void* node_ctx, uint32_t depth, uint32_t motion, u
   }
   const Recording recording = t_client_restore;
   t_client_restore = {};
-  const bool enabled = reinterpret_cast<bool (*)(const void*)>(g_base + kFgPrepareEnabled)(fsr);
+  const auto* fsr_bytes = static_cast<const uint8_t*>(fsr);
+  const bool enabled = fsr_bytes && fsr_bytes[0x59] != 0 && fsr_bytes[0x5a] == 0;
 #ifdef RG_FSR_TRACE
   fsr_trace::prepare_event("FG helper enter (detail=prepare enabled)", enabled);
 #endif
@@ -99,9 +98,8 @@ void prepare(void* fsr, const void* node_ctx, uint32_t depth, uint32_t motion, u
 }  // namespace
 
 void attach() {
-  constexpr uint8_t dispatch[] = {0xff, 0x15, 0xe5, 0xb7, 0xd6, 0x00};
+  constexpr uint8_t dispatch[] = {0xff, 0x15, 0x07, 0x51, 0xdf, 0x00};
   if (std::memcmp(reinterpret_cast<const void*>(g_base + kFgDispatch), dispatch, sizeof dispatch) != 0 ||
-      !call_site_ok(g_base, kFgPrepareEnabledRet, kFgPrepareEnabled) ||
       !call_site_ok(g_base, kRestoreEnsureComputeRet, kEnsureComputeRootSig) ||
       !call_site_ok(g_base, kRestoreBindHeapsRet, kBindDescriptorHeaps)) {
     g_sdk->logger->Warn(g_handle, "render flow: FSR frame generation state restore unavailable on this executable");

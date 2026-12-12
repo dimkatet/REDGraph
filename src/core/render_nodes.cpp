@@ -650,7 +650,7 @@ uint32_t class_count() { return g_nvt.load(std::memory_order_acquire); }
 bool attach() {
   if (!needed()) return false;
   g_alloc = reinterpret_cast<Alloc_t>(g_base + kGraphPoolAlloc);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = reinterpret_cast<GetCtx_t>(&get_command_list_context);
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_bind_cl = reinterpret_cast<BindCmdList_t>(g_base + kBindCommandList);
   // Our vtable: the template node's, with our dtor / Execute / GetName.

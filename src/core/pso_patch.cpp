@@ -276,9 +276,11 @@ void sweep_locked() {
   }
 }
 
-using CreatePSO_t = ID3D12PipelineState* (*)(void* state);
+using SetupForDispatch_t = bool (*)(uint8_t* ctx);
+using SetupForDraw_t = bool (*)(uint8_t* ctx, int32_t prim);
 using SubCacheCreate_t = void** (*)(void* self, void** out, void* a3, uint64_t a4, uint64_t key, const void* desc);
-CreatePSO_t g_orig_cs_bind = nullptr, g_orig_gfx_bind = nullptr;
+SetupForDispatch_t g_orig_cs_bind = nullptr;
+SetupForDraw_t g_orig_gfx_bind = nullptr;
 SubCacheCreate_t g_orig_cs_create = nullptr, g_orig_gfx_create = nullptr;
 bool g_attached[2] = {false, false};
 bool g_want[2] = {false, false};  // which pipe kinds some registration targets (set at attach)
@@ -851,8 +853,26 @@ ID3D12PipelineState* swap(Pipe pipe, const void* state, ID3D12PipelineState* eng
   }
   return out;
 }
-ID3D12PipelineState* d_cs_bind(void* state) { return swap(kCompute, state, g_orig_cs_bind(state)); }
-ID3D12PipelineState* d_gfx_bind(void* state) { return swap(kGraphics, state, g_orig_gfx_bind(state)); }
+bool d_cs_bind(uint8_t* ctx) {
+  if (!g_orig_cs_bind(ctx)) return false;
+  auto*& pso = *reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso);
+  if (ID3D12PipelineState* sw = swap(kCompute, ctx + kCtxComputeState, pso); sw != pso) {
+    auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList* const*>(ctx + kCtxCmdList);
+    if (cl && sw) cl->SetPipelineState(sw);
+    pso = sw;
+  }
+  return true;
+}
+bool d_gfx_bind(uint8_t* ctx, int32_t prim) {
+  if (!g_orig_gfx_bind(ctx, prim)) return false;
+  auto*& pso = *reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso);
+  if (ID3D12PipelineState* sw = swap(kGraphics, ctx + kCtxGraphicsState, pso); sw != pso) {
+    auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList* const*>(ctx + kCtxCmdList);
+    if (cl && sw) cl->SetPipelineState(sw);
+    pso = sw;
+  }
+  return true;
+}
 
 Patch* patch_of(rg_handle h) {
   return h > 0 && static_cast<uint32_t>(h) <= g_np.load(std::memory_order_acquire) ? &g_p[h - 1] : nullptr;
