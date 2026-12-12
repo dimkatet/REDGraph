@@ -2,7 +2,7 @@
 // next to the DLL, [Tests] FlowProbe = true/false (needs REDGraph's [Diagnostics] RenderGraphDump for its census
 // files), RtVariantTest = 0/1/2, RtSwapTest = 0/1, PatchScopeTest = 0/1/2, LeaseTexTest = true/false,
 // ComposeTest = true/false, StateTest = true/false, WrapUseTest = true/false,
-// DrawTest = true/false, HlslTest = true/false. The tests write into REDGraph's log (host->log).
+// FlowBufferTest = true/false, DrawTest = true/false, HlslTest = true/false. The tests write into REDGraph's log (host->log).
 
 #include <RED4ext/Common.hpp>
 #include <RED4ext/Api/ApiVersion.hpp>
@@ -34,7 +34,7 @@ namespace {
 
 struct Wanted {
   bool flow = false, lease_tex = false, compose = false, state = false, wrap_use = false, draw = false, hlsl = false,
-       reload = false, readback = false, bvh_swap = false, hit_records = false, morph_proxy = false;
+       reload = false, readback = false, flow_buffer = false, bvh_swap = false, hit_records = false, morph_proxy = false;
   bool morph_stream = false;
   int rtv = 0, swap = 0, scope = 0;
 } g_want;
@@ -247,6 +247,7 @@ void on_host(const rg_host* host, void*) {
   selftest::compose_test::register_with(host, g_want.compose);
   selftest::state_test::register_with(host, g_want.state);
   selftest::wrap_use_test::register_with(host, g_want.wrap_use);
+  selftest::flow_buffer_test::register_with(host, g_want.flow_buffer);
   selftest::draw_test::register_with(host, g_want.draw);
   selftest::reload_test::register_with(host, g_want.reload);
   selftest::readback_test::register_with(host, g_want.readback);
@@ -272,6 +273,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle, RED4ex
     if (const std::string* s = ini.find("Tests", "ComposeTest")) g_want.compose = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "StateTest")) g_want.state = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "WrapUseTest")) g_want.wrap_use = *s == "true" || *s == "1";
+    if (const std::string* s = ini.find("Tests", "FlowBufferTest")) g_want.flow_buffer = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "DrawTest")) g_want.draw = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "HlslTest")) g_want.hlsl = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "ReloadTest")) g_want.reload = *s == "true" || *s == "1";

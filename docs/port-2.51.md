@@ -56,6 +56,12 @@ Target game: `Cyberpunk2077.exe` **2.51** (`File version: 3.0.88.65183`, `C:\Pro
 - **`LeaseTexTest`**: `m_LUTGenerateACES2019` (`2d0bdc73...`) PSO matched, all 3 leases (`t64`, `u16`, `u17`) granted, companion PSO cloned, client texture uploaded on frame 60 (note: in-game dispatch may use `m_LUTGenerateACES2019_R11G11B10` `789a87353c2d68e0363376111812dede` depending on output format).
 - **`ComposeTest`**: VS+PS composed (`5 of 5` combinations built); VS swaps `+679..+1315` (**PASS** in phases A/D), PS `ecab3c6a` (`m_shaderSkyColorCubemap`) stays `+0` during normal sky rendering.
 
+## RenderFlow buffers (PR #3)
+
+- In the 2.51 executable, `GetResource` (`0x35ac4a0`) selects the allocation request through the live instance or the interval table. The request still points to the resource at `+0x50`, with the GpuApi ID at `+0x14` and the kind byte at `+0x3c` (0 texture, 1 buffer).
+- `TransitionTexture` is `0x3902590` and `TransitionBuffer` is `0x3902660`. Both use the port's existing command context and pending-barrier flush.
+- `FlowBufferTest` passed in-game on 2026-12-12. At run 3,600, both resource lookups succeeded 3,600 times, with 3,597 completed readbacks and zero wrong-kind results, misses, out-of-range indices, transition failures or readback failures.
+
 ## 4. Remaining Minor / Untested Items
 - **Inlined `Draw*` hooks in `passes.cpp`**: 4 of 8 `GpuApi::Draw*` entries (`DrawPrimitive`, `DrawPrimitiveNoBuffers`, `DrawIndexedPrimitiveIndirect`, `DrawIndexedPrimitiveIndirectNoBuffers`) were inlined into their callers in 2.51 (`DrawIndexedPrimitive`, `DrawIndirectNoBuffers`, `DrawSystemPrimitive`, `DrawSystemIndexed` remain standalone). `DrawTest` / `ReadbackTest` have not been run yet on 2.51.
 - **`rt_lib.cpp` AS markers (`DestroyAs` / `AsHandle`)**: `DestroyAs` (inlined into `EvictQueuedDeletions` `0x38e1b94`) and `AsHandle` (inlined into `LightVolumeCollector`) still have 2.50 RVAs in `engine_231.hpp` (only used when DRED AS markers are enabled).

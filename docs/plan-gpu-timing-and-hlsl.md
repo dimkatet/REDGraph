@@ -256,7 +256,8 @@ most of his raster patches if raster emission comes from the same or a similar t
 1. Who writes the buffer (CPU upload or a GPU pass), in which node. Decides where the pass goes / whether an upload hook is needed.
 2. How to get `idx` for a material (`device_diode`): CPU-side material instance -> idx map, or by value.
 3. Does the RTXDI emissive-triangle path read the same table or build its own list.
-4. Does the host have "an engine BUFFER by name" (it has `flow_texture` for textures)? If not, that is a framework gap.
+4. ~~Does the host have "an engine BUFFER by name"?~~ It does: `flow_buffer`, for a RenderFlow buffer. A buffer that is not
+   a RenderFlow resource still goes by its id (`engine_buffer`).
 First step: a dump - find the writing node/shader (neighbours of `d6336346`) and the buffer contents. No code before that.
 
 ### 6a / 6b built 2026-10-11, checked in game the same day (6b's window not looked at)

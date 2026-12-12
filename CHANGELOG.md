@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- For mod developers: `flow_buffer(flow, &id, &bytes)` and `flow_buffer_transition(flow, state)` - an engine RenderFlow
+  BUFFER by name (`flow_register`), as `flow_texture` / `flow_transition` are for textures: the clustered lights' lists, for
+  one. Two entries appended to `rg_host` (the last); API version stays 1.
+- `flow_texture` and `flow_transition` answer NULL / 0 for a buffer's name (logged once, as is a texture asked for as a
+  buffer). They took the buffer's id for a texture's and answered an unrelated texture: a device removal once it was bound.
+
 ## 0.7.3
 
 - Fixed a crash reported with Showerpunk when FSR 3 Frame Generation was enabled, including when using XeSS upscaling.
