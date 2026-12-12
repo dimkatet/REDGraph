@@ -60,7 +60,8 @@ Target game: `Cyberpunk2077.exe` **2.51** (`File version: 3.0.88.65183`, `C:\Pro
 
 - In the 2.51 executable, `GetResource` (`0x35ac4a0`) selects the allocation request through the live instance or the interval table. The request still points to the resource at `+0x50`, with the GpuApi ID at `+0x14` and the kind byte at `+0x3c` (0 texture, 1 buffer).
 - `TransitionTexture` is `0x3902590` and `TransitionBuffer` is `0x3902660`. Both use the port's existing command context and pending-barrier flush.
-- `FlowBufferTest` passed in-game on 2026-12-12. At run 3,600, both resource lookups succeeded 3,600 times, with 3,597 completed readbacks and zero wrong-kind results, misses, out-of-range indices, transition failures or readback failures.
+- The DXIL in the 2.51 shader cache shows `m_clusteredInitCull` (`461ddb03`) and `m_clusteredBinPack` (`e53afb30`) writing list entries at `atomicAdd(counter, 1) + 1`. The lighting shader `471463bd` reads the next index from the upper 20 bits and stops on index 0 before reading another entry. The test skips the reserved word at index 0 and counts `0xFFFFFFFF` there separately. It still bounds-checks every sampled list entry from index 1 onward.
+- The corrected `FlowBufferTest` passed in-game on 2026-12-12. At run 6,900 both resource lookups had succeeded 6,900 times. The test completed 6,898 GPU readbacks and observed `0xFFFFFFFF` in word 0 on 24 of them. Wrong-kind results, misses, out-of-range indices, transition failures, and readback failures were all zero.
 
 ## 4. Remaining Minor / Untested Items
 - **Inlined `Draw*` hooks in `passes.cpp`**: 4 of 8 `GpuApi::Draw*` entries (`DrawPrimitive`, `DrawPrimitiveNoBuffers`, `DrawIndexedPrimitiveIndirect`, `DrawIndexedPrimitiveIndirectNoBuffers`) were inlined into their callers in 2.51 (`DrawIndexedPrimitive`, `DrawIndirectNoBuffers`, `DrawSystemPrimitive`, `DrawSystemIndexed` remain standalone). `DrawTest` / `ReadbackTest` have not been run yet on 2.51.
