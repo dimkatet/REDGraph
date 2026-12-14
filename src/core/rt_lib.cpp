@@ -1,3 +1,5 @@
+#include "context251.hpp"
+#include <mutex>
 // M3 (docs/internals.md "RT libraries (M3)"): the engine bakes a client's DXIL library into its own RT state
 // object. One detour on the state-object creator (2.31 0x140315f68; its only caller is the StateObject
 // ResourceContainer's Create, reached from CRenderInterface::InitDevice and lazily from
@@ -97,7 +99,18 @@ thread_local uint64_t t_baked = 0;  // create() -> d_create: what this creation 
 // ADD: up to kMaxAdd libraries of ours next to the engine's in one creation, each exporting only its variants.
 using SubAdd_t = void (*)(uint8_t* arr, const D3D12_STATE_SUBOBJECT* sub);
 SubAdd_t g_orig_sub = nullptr;
+// 2.51 inlines the subobject builder. Interpose via the RED4ext service at the final D3D12 boundary.
+// Both callbacks must see the engine's own call site AND the request armed on this same thread.
+using MakeState = HRESULT (STDMETHODCALLTYPE *)(ID3D12Device5*, const D3D12_STATE_OBJECT_DESC*, REFIID, void**);
+using Identify = void* (STDMETHODCALLTYPE *)(ID3D12StateObjectProperties*, LPCWSTR);
+MakeState real_create = nullptr;
+Identify real_identify = nullptr;
+void* create_target = nullptr;
+void* identify_target = nullptr;
+std::once_flag create_once, identify_once;
 bool g_sub_attached = false;
+void ensure_identifier(ID3D12StateObject* object);
+
 constexpr uint32_t kMaxAdd = 8, kMaxExports = 8;
 struct AddLib {
   uint32_t lib;
@@ -876,12 +889,56 @@ void forget_slot(const void* slot);  // below, with the identifier cache
 void lss_apply_once();               // below, with the NvAPI pipeline options (LSS): once, at the first state object
 void note_pipeline_options(const void* out, const uint32_t* in);  // below: the options a pipeline was created under
 
+struct Scratch {
+  D3D12_STATE_SUBOBJECT items[kSubobjectMax];
+  uint32_t count;
+};
+static_assert(offsetof(Scratch,count) == kSubobjectCount);
+void append_local(uint8_t* raw, const D3D12_STATE_SUBOBJECT* item) {
+  auto* copy = reinterpret_cast<Scratch*>(raw);
+  if (copy->count < kSubobjectMax) copy->items[copy->count++] = *item;
+}
+HRESULT STDMETHODCALLTYPE make_state(ID3D12Device5* dev, const D3D12_STATE_OBJECT_DESC* desc, REFIID iid, void** out) {
+  const auto caller = reinterpret_cast<uintptr_t>(_ReturnAddress());
+  if (caller != g_base + kDeviceCreateRet) return real_create(dev, desc, iid, out);
+  AddCtx& c = t_add;
+  if (!c.armed || c.seen || !desc || !desc->pSubobjects ||
+      !IsEqualIID(iid,__uuidof(ID3D12StateObject)) || !out ||
+      desc->NumSubobjects > kSubobjectMax || desc->NumSubobjects + c.n + 2*c.nhg > kSubobjectMax)
+    return real_create(dev, desc, iid, out);
+  // A pointer to the original array cannot be carried into a new array. No engine CPOS object we handle needs one.
+  for (UINT j=0; j<desc->NumSubobjects; ++j)
+    if (desc->pSubobjects[j].Type == D3D12_STATE_SUBOBJECT_TYPE_SUBOBJECT_TO_EXPORTS_ASSOCIATION)
+      return real_create(dev, desc, iid, out);
+  Scratch scratch{};
+  for (UINT j=0; j<desc->NumSubobjects; ++j)
+    d_sub(reinterpret_cast<uint8_t*>(&scratch), &desc->pSubobjects[j]);
+  D3D12_STATE_OBJECT_DESC changed{desc->Type,scratch.count,scratch.items};
+  return real_create(dev, &changed, iid, out);
+}
+void connect_creation() {
+  const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+  auto* device = data ? *reinterpret_cast<IUnknown* const*>(data+kDeviceInData) : nullptr;
+  ID3D12Device5* dev = nullptr;
+  if (!device || FAILED(device->QueryInterface(IID_PPV_ARGS(&dev))) || !dev) return;
+  void* method = (*reinterpret_cast<void***>(dev))[62];
+  if (method && indirect_call_ok(g_base, kDeviceCreateRet, kCreateCall)
+      && g_sdk->hooking->Attach(g_handle, method, reinterpret_cast<void*>(&make_state),reinterpret_cast<void**>(&real_create))) {
+    create_target = method;
+    g_orig_sub = append_local;
+    g_sub_attached = true;
+  }
+  dev->Release();
+  g_sdk->logger->InfoF(g_handle,"rt swap: 2.51 state object composition %s",g_sub_attached?"ready":"unavailable");
+}
 bool d_create(void* out, const uint32_t* in) {
+  if (g_n.load() || g_nhg.load()) std::call_once(create_once, connect_creation);
   t_baked = 0;
   lss_apply_once();  // LSS (RG_HIT_GROUP_LSS): the host's own NvAPI pipeline options, before the first state object
   forget_slot(out);  // `out` is the state-object slot DispatchRays reads (rt_entry): its cached identifiers go
   const bool ok = create(out, in);
   forget_slot(out);  // and anything cached while it was being built
+  if (ok && out) ensure_identifier(*static_cast<ID3D12StateObject**>(out));
   if (ok) note_entry(out, t_baked);
   if (ok) note_pipeline_options(out, in);
   if (ok && g_nhg.load(std::memory_order_acquire)) {
@@ -955,10 +1012,28 @@ uint32_t variant_exports(uint32_t lib, D3D12_EXPORT_DESC* out, uint32_t max) {
 
 using Rays_t = void (*)(uint32_t so, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7,
                         uint32_t a8, uint32_t buffer);
-using Gsgi_t = const void* (*)(uint32_t id, uint32_t group);
+
 Rays_t g_orig_rays = nullptr;
-Gsgi_t g_orig_gsgi = nullptr;
-bool g_rays_attached = false, g_gsgi_attached = false, g_rays_census = false;
+
+bool g_rays_attached = false, g_rays_census = false;
+std::atomic<bool> g_gsgi_attached{false};
+void* STDMETHODCALLTYPE select_identifier(ID3D12StateObjectProperties*, LPCWSTR);
+void ensure_identifier(ID3D12StateObject* object) {
+  if (!object || !g_nvar.load() || !g_rays_attached || g_gsgi_attached.load()) return;
+  ID3D12StateObjectProperties* props = nullptr;
+  if (FAILED(object->QueryInterface(IID_PPV_ARGS(&props))) || !props) return;
+  std::call_once(identify_once, [props] {
+    void* method = (*reinterpret_cast<void***>(props))[3];
+    if (method && indirect_call_ok(g_base, kIdentifierRet, kIdentifyCall) &&
+        g_sdk->hooking->Attach(g_handle, method, reinterpret_cast<void*>(&select_identifier),
+                               reinterpret_cast<void**>(&real_identify))) {
+      identify_target = method;
+      g_gsgi_attached.store(true);
+    }
+    g_sdk->logger->InfoF(g_handle,"rt swap: 2.51 identifier selection %s",g_gsgi_attached.load()?"ready":"unavailable");
+  });
+  props->Release();
+}
 struct Override {
   uint32_t id, group;
   Var* v;
@@ -1048,7 +1123,7 @@ uint32_t time_rays(uint32_t so, uint32_t group, ID3D12GraphicsCommandList** cl_o
   const uint8_t* entry = rt_entry(so, &id);
   const uint64_t libs = entry ? libs_at(entry) : 0;
   if (!libs) return 0;
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = core::port251::context();
   if (!ctx) return 0;
   gpu_timing::Kind kind = gpu_timing::kRaysLib;
   unsigned long first = 0;
@@ -1144,7 +1219,7 @@ bool mark_create() {
 
 // The engine's list of the current thread as ID3D12GraphicsCommandList2 (WriteBufferImmediate); nullptr = none.
 ID3D12GraphicsCommandList2* mark_list() {
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = core::port251::context();
   auto* cl = ctx ? *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList) : nullptr;
   ID3D12GraphicsCommandList2* cl2 = nullptr;
   if (cl && FAILED(cl->QueryInterface(IID_PPV_ARGS(&cl2)))) cl2 = nullptr;
@@ -1641,7 +1716,15 @@ const void* identifier(const void* slot, ID3D12StateObjectProperties* props, con
   return ident;
 }
 
-const void* d_gsgi(uint32_t id, uint32_t group) {
+void* STDMETHODCALLTYPE select_identifier(ID3D12StateObjectProperties* object, LPCWSTR requested) {
+  if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_base + kIdentifierRet || !t_ovr.set)
+    return real_identify(object, requested);
+  const auto id = t_ovr.id, group = t_ovr.group;
+  const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+  const uint8_t* record = data && id ? data+kRtStateObjects+size_t(id-1)*kRtStateObjectStride : nullptr;
+  if (!record || *reinterpret_cast<ID3D12StateObjectProperties* const*>(record+kRtEntryProps) != object ||
+      group_name(record,group) != requested)
+    return real_identify(object, requested);
   prof::Scope prof_scope(prof::kGsgi);
   Override& o = t_ovr;
   if (o.set && o.id == id && o.group == group) {
@@ -1664,7 +1747,7 @@ const void* d_gsgi(uint32_t id, uint32_t group) {
                               static_cast<unsigned long long>(f), static_cast<unsigned long long>(checks));
       }
       prof::Pause engine;
-      return g_orig_gsgi(id, group);
+      return real_identify(object, requested);
     }
     if ((checks & (checks - 1)) == 0 && (checks == 1 || checks >= 1024)) {
       char st[200], cnt[600];
@@ -1684,7 +1767,7 @@ const void* d_gsgi(uint32_t id, uint32_t group) {
       if (v.swapped.fetch_add(1, std::memory_order_relaxed) == 0)
         g_sdk->logger->InfoF(g_handle, "rt variant: %s - first dispatch RUNS the variant (state object %u, group %u)",
                              v.label, id, group);
-      return ident;
+      return const_cast<void*>(ident);
     }
     v.missing.fetch_add(1, std::memory_order_relaxed);
     if (!v.said_missing.exchange(true))
@@ -1692,7 +1775,7 @@ const void* d_gsgi(uint32_t id, uint32_t group) {
                            "ran (logged once, counted in missing)", v.label, id);
   }
   prof::Pause engine;
-  return g_orig_gsgi(id, group);
+  return real_identify(object, requested);
 }
 
 // LSS (2026-11-01): a ray-tracing pipeline intersects linear swept spheres only when created with NvAPI's
@@ -2221,12 +2304,9 @@ void attach_rays(bool census, bool timing) {
   if (g_marks_on) ::crash_log::set_extra_dump(&mark_dump);
   if (g_marks_on) attach_as();
   else if (probe) attach_tlas_probe();
-  if (g_rays_attached && variants)
-    g_gsgi_attached = attach_hook(kGetShaderGroupIdentifier, kGpuDispatchRaysGsgiRet, reinterpret_cast<void*>(&d_gsgi),
-                                  reinterpret_cast<void**>(&g_orig_gsgi), "GpuApi::GetShaderGroupIdentifier");
   g_sdk->logger->InfoF(g_handle, "rt swap: DispatchRays %s - census rows %s, raygen variants %s (%u)",
                        g_rays_attached ? "HOOKED" : "NOT hooked", g_rays_census ? "on" : "off",
-                       g_gsgi_attached ? "ON" : (variants ? "NOT attached" : "none"), g_nvar.load());
+                       g_gsgi_attached ? "ON" : (variants ? "pending device" : "none"), g_nvar.load());
 }
 
 bool attach_nv_census() {
@@ -2237,8 +2317,9 @@ bool attach_nv_census() {
 }
 
 void detach_rays() {
-  if (g_gsgi_attached) detach_hook(kGetShaderGroupIdentifier);
   if (g_rays_attached) detach_hook(kDispatchRays);
+  if (identify_target) g_sdk->hooking->Detach(g_handle, identify_target);
+  identify_target = nullptr;
   if (g_marks_on) ::crash_log::set_extra_dump(nullptr);
   detach_as();
   g_gsgi_attached = g_rays_attached = g_rays_census = g_marks_on = false;
@@ -2305,12 +2386,9 @@ bool attach() {
                    reinterpret_cast<void**>(&g_orig), "the state-object creator"))
     return false;
   g_attached = true;
-  if (g_n.load() || g_nhg.load())
-    g_sub_attached = attach_hook(kSubobjectAdd, kSubobjectAddLibRet, reinterpret_cast<void*>(&d_sub),
-                                 reinterpret_cast<void**>(&g_orig_sub), "the state-object creator's subobject append");
   if (g_nhg.load())
     g_sdk->logger->InfoF(g_handle, "rt hit group: %u hit group(s) - %s", g_nhg.load(),
-                         g_sub_attached ? "ADDED to the engine's collections by payload size" : "NOT used (hook failed)");
+                         g_sub_attached ? "ADDED to the engine's collections by payload size" : "pending device");
   // Before InitDevice's body: the pipeline options are set there, before any state object exists.
   // The driver's function first (every caller); the engine's InitDevice call site alone is the fallback.
   if (lss_wanted())
@@ -2319,8 +2397,8 @@ bool attach() {
                                  reinterpret_cast<void**>(&g_orig_pso), "NvAPI_D3D12_SetCreatePipelineStateOptions (LSS)");
   if (g_nvar.load()) attach_ext_slot_driver();  // a client's SER variant needs the extension slot on its creating thread
   g_sdk->logger->InfoF(g_handle, "rt swap: %u raygen variant(s) - their libraries %s; libraries without variants %s",
-                       g_nvar.load(), g_sub_attached ? "ADDED next to the engine's" : "NOT used (hook failed)",
-                       g_sub_attached ? "SWAPPED in the subobject list (no lock)" : "NOT used (hook failed)");
+                       g_nvar.load(), g_sub_attached ? "ADDED next to the engine's" : "pending device",
+                       g_sub_attached ? "SWAPPED in the subobject list (no lock)" : "pending device");
   const uint32_t n = g_n.load();
   g_sdk->logger->InfoF(g_handle, "rt swap: ATTACHED (state-object creator 0x%llx) - %u libraries%s",
                        static_cast<unsigned long long>(0x140000000ull + kCreateStateObject), n, verbose() ? ":" : "");
@@ -2336,8 +2414,9 @@ void detach() {
   }
   g_pso_attached = false;
   g_driver_pso = nullptr;
-  if (g_sub_attached) detach_hook(kSubobjectAdd);
   if (g_attached) detach_hook(kCreateStateObject);
+  if (create_target) g_sdk->hooking->Detach(g_handle, create_target);
+  create_target = nullptr;
   g_attached = g_sub_attached = false;
 }
 

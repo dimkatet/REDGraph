@@ -1,3 +1,4 @@
+#include "context251.hpp"
 // [Dev] Readback (docs/internals.md "GPU readback (dev)"): "read THIS now" from CET / REDBridge, without a bespoke
 // readback in a client. A request is a text spec (rg_dev.h):
 //   block:<name | id>                     the NEXT write of an engine constant block (engine_blocks' CPU copy) after
@@ -462,7 +463,7 @@ std::string parse(Req& r) {
 
 void copy_at(Req& r, ID3D12Resource* res, uint32_t id) {
   ID3D12Device* dev = device();
-  const uint8_t* lctx = static_cast<const uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
+  const uint8_t* lctx = static_cast<const uint8_t*>(core::port251::context());
   auto* cl = lctx ? *reinterpret_cast<ID3D12GraphicsCommandList* const*>(lctx + e231::kCtxCmdList) : nullptr;
   if (!dev || !cl) return fail(r, "no engine device / no command list bound at the node");
   const D3D12_RESOURCE_DESC d = res->GetDesc();
@@ -1114,7 +1115,7 @@ void blas_copy(Req& r, ID3D12GraphicsCommandList* cl, const uint8_t* d, uint64_t
     call.geos.push_back(x);
   }
   if (call.geos.empty()) return;
-  auto* ctx = reinterpret_cast<uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
+  auto* ctx = reinterpret_cast<uint8_t*>(core::port251::context());
   if (!ctx || *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + e231::kCtxCmdList) != cl) {
     ++r.blas_refused;  // the build's list is not this thread's context: its state could not be restored
     if (!g_blas_ctx_logged.exchange(true))
@@ -1188,7 +1189,7 @@ void blas_copy(Req& r, ID3D12GraphicsCommandList* cl, const uint8_t* d, uint64_t
     ctx[e231::kCtxGraphicsDirty] = 1;
   } else {  // a compute list: only the compute root signature (RestoreState would set a graphics one on it)
     *reinterpret_cast<void**>(ctx + e231::kCtxComputeRootSig) = nullptr;
-    reinterpret_cast<void (*)(uint8_t*, bool)>(g_base + e231::kEnsureComputeRootSig)(ctx, false);
+    // The next SetupForDispatch restores the compute root signature from the cleared cache.
   }
   *reinterpret_cast<void**>(ctx + e231::kCtxPso) = nullptr;
   ctx[e231::kCtxComputeDirty] = 1;

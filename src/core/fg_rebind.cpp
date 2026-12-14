@@ -1,3 +1,4 @@
+#include "context251.hpp"
 #include "core/fg_rebind.hpp"
 
 #include <d3d12.h>
@@ -43,7 +44,7 @@ uint32_t render_frame() {
 
 bool matches(const Recording& recording) {
   if (!recording.list || render_frame() != recording.frame) return false;
-  auto* ctx = reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+  auto* ctx = core::port251::context();
   return ctx == recording.ctx && *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList) == recording.list;
 }
 
@@ -99,6 +100,7 @@ void prepare(void* fsr, const void* node_ctx, uint32_t depth, uint32_t motion, u
 }  // namespace
 
 void attach() {
+  if (!kEnsureComputeRootSig) return;
   constexpr uint8_t dispatch[] = {0xff, 0x15, 0xe5, 0xb7, 0xd6, 0x00};
   if (std::memcmp(reinterpret_cast<const void*>(g_base + kFgDispatch), dispatch, sizeof dispatch) != 0 ||
       !call_site_ok(g_base, kFgPrepareEnabledRet, kFgPrepareEnabled) ||

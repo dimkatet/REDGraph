@@ -1450,12 +1450,29 @@ bool needed() { return g_nleases.load() != 0; }
 void frame_tick() { g_frame.fetch_add(1, std::memory_order_relaxed); }
 
 bool attach() {
-  g_bind = reinterpret_cast<BindDescriptor_t>(g_base + kBindDescriptor);
-  if (!call_site_ok(g_base, kBindCbDescRet, kBindDescriptor) ||
+  // Inlined since 2.51. Same stage/kind maps, staging array and bucket invalidation as BindConstantBuffer.
+  g_bind = [](void* ptr, uint32_t stage, uint32_t range, uint32_t reg,
+              const D3D12_CPU_DESCRIPTOR_HANDLE* h, bool) {
+    auto* fr = static_cast<uint8_t*>(ptr);
+    int32_t bucket = -1;
+    const uint32_t kind = range == kRangeCbv ? 0 : range == kRangeSrv ? 1 : 2;
+    const int32_t idx = resolve_idx(fr, stage, kind, reg, &bucket);
+    if (idx < 0 || bucket < 0 || bucket >= 64) return;
+    auto* slot = staging_slot(fr, idx);
+    if (!slot) return;
+    const uint64_t bit = 1ull << bucket;
+    *reinterpret_cast<uint64_t*>(fr + kFrStatic) &= ~bit;
+    auto& cached = reinterpret_cast<int32_t*>(fr + 0x80)[bucket];
+    if (cached >= 0) cached = -1;
+    else if (*slot == h->ptr) return;
+    if (h->ptr) *slot = h->ptr;
+    *reinterpret_cast<uint64_t*>(fr + 0x70) |= bit;
+  };
+  if (!call_site_ok(g_base, kRaysRootParamsRet, kUpdateRootParams) ||
       !attach_hook(kUpdateRootParams, kSetupForDrawUrpRet, reinterpret_cast<void*>(&d_update_root_params),
                    reinterpret_cast<void**>(&g_orig_urp), "SFrameResources::UpdateRootParams")) {
     const uint32_t n = g_nleases.load();
-    for (uint32_t i = 0; i < n; ++i) refuse_lease(g_leases[i], "UpdateRootParams did not attach / not 2.31");
+    for (uint32_t i = 0; i < n; ++i) refuse_lease(g_leases[i], "UpdateRootParams did not attach / unsupported renderer");
     return false;
   }
   g_attached = true;

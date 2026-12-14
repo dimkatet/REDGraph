@@ -276,9 +276,11 @@ void sweep_locked() {
   }
 }
 
-using CreatePSO_t = ID3D12PipelineState* (*)(void* state);
+using CreatePSO_t = bool (*)(uint8_t*);
+using SetupDraw_t = bool (*)(uint8_t*,uint32_t);
 using SubCacheCreate_t = void** (*)(void* self, void** out, void* a3, uint64_t a4, uint64_t key, const void* desc);
-CreatePSO_t g_orig_cs_bind = nullptr, g_orig_gfx_bind = nullptr;
+CreatePSO_t g_orig_cs_bind = nullptr;
+SetupDraw_t g_orig_gfx_bind = nullptr;
 SubCacheCreate_t g_orig_cs_create = nullptr, g_orig_gfx_create = nullptr;
 bool g_attached[2] = {false, false};
 bool g_want[2] = {false, false};  // which pipe kinds some registration targets (set at attach)
@@ -851,8 +853,30 @@ ID3D12PipelineState* swap(Pipe pipe, const void* state, ID3D12PipelineState* eng
   }
   return out;
 }
-ID3D12PipelineState* d_cs_bind(void* state) { return swap(kCompute, state, g_orig_cs_bind(state)); }
-ID3D12PipelineState* d_gfx_bind(void* state) { return swap(kGraphics, state, g_orig_gfx_bind(state)); }
+// 2.51 inlines PSO resolution into Setup. Let the engine prepare its own state, then apply only a selected clone.
+bool apply_setup(Pipe pipe, uint8_t* ctx) {
+  auto*& bound = *reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso);
+  auto* selected = swap(pipe, ctx + (pipe == kCompute ? kCtxComputeState : kCtxGraphicsState), bound);
+  if (!selected) {
+    ctx[pipe == kCompute ? kCtxComputeDirty : kCtxGraphicsDirty] = 1;
+    return false;
+  }
+  if (selected != bound) {
+    (*reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + kCtxCmdList))->SetPipelineState(selected);
+    bound = selected;
+  }
+  return true;
+}
+bool d_cs_bind(uint8_t* ctx) {
+  const bool dirty = ctx[kCtxComputeDirty] != 0;
+  return g_orig_cs_bind(ctx) && (!dirty || apply_setup(kCompute, ctx));
+}
+bool d_gfx_bind(uint8_t* ctx, uint32_t topology) {
+  const bool dirty = ctx[kCtxGraphicsDirty] != 0;
+  auto* before = *reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso);
+  return g_orig_gfx_bind(ctx, topology) &&
+         ((!dirty && before == *reinterpret_cast<ID3D12PipelineState**>(ctx + kCtxPso)) || apply_setup(kGraphics, ctx));
+}
 
 Patch* patch_of(rg_handle h) {
   return h > 0 && static_cast<uint32_t>(h) <= g_np.load(std::memory_order_acquire) ? &g_p[h - 1] : nullptr;
@@ -1023,9 +1047,9 @@ bool attach() {
       {kGraphics, kGraphicsSubCacheCreate, kGraphicsCompileRet, reinterpret_cast<void*>(&d_gfx_create),
        reinterpret_cast<void**>(&g_orig_gfx_create), "PSOSubCache<graphics>::Create"},
       {kCompute, kComputeCreatePSO, kSetupForDispatchRet, reinterpret_cast<void*>(&d_cs_bind),
-       reinterpret_cast<void**>(&g_orig_cs_bind), "ComputePSO::CreatePSO"},
+       reinterpret_cast<void**>(&g_orig_cs_bind), "GpuApi::SetupForDispatch"},
       {kGraphics, kGraphicsCreatePSO, kSetupForDrawRet, reinterpret_cast<void*>(&d_gfx_bind),
-       reinterpret_cast<void**>(&g_orig_gfx_bind), "GraphicsPSO::CreatePSO"},
+       reinterpret_cast<void**>(&g_orig_gfx_bind), "GpuApi::SetupForDraw"},
   };
   size_t done = 0;
   for (; done < sizeof(hooks) / sizeof(hooks[0]); ++done) {

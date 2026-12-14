@@ -1,3 +1,4 @@
+#include "context251.hpp"
 // M6: a NODE of ours in the engine's render graph (docs/internals.md "Our own node"). Not a hook on someone else's
 // dispatch: the engine builds the graph with our node in it and runs it like its own.
 //
@@ -650,7 +651,7 @@ uint32_t class_count() { return g_nvt.load(std::memory_order_acquire); }
 bool attach() {
   if (!needed()) return false;
   g_alloc = reinterpret_cast<Alloc_t>(g_base + kGraphPoolAlloc);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = core::port251::context;
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_bind_cl = reinterpret_cast<BindCmdList_t>(g_base + kBindCommandList);
   // Our vtable: the template node's, with our dtor / Execute / GetName.

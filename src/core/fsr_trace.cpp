@@ -1,3 +1,4 @@
+#include "context251.hpp"
 #include "core/fsr_trace.hpp"
 
 #include <Windows.h>
@@ -67,7 +68,7 @@ void capture(Event& e, ID3D12GraphicsCommandList* list, const void* node) {
   // Sample raw engine fields for diagnosis. They are the engine's cache, not D3D12 binding queries.
   __try {
     e.frame = *reinterpret_cast<const volatile uint32_t*>(g_base + kRenderFrame);
-    e.ctx = reinterpret_cast<const void* (*)()>(g_base + kGetCommandListContext)();
+    e.ctx = core::port251::context();
     if (reinterpret_cast<uintptr_t>(e.ctx) >= 0x100000000ull) {
       e.ctx_list = read_pointer(e.ctx, kCtxCmdList);
       e.frame_res = read_pointer(e.ctx, kCtxFrameRes);

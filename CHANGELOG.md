@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Target Cyberpunk 2077 2.51 with the SDK revision from [RED4ext.SDK #241](https://github.com/WopsS/RED4ext.SDK/pull/241).
+  This replaces the previous renderer profile and keeps host API version 1. Some non-indexed and indirect draw
+  observers, acceleration-structure lifetime diagnostics and FSR frame-generation state restoration remain unavailable.
 - For mod developers: `flow_buffer(flow, &id, &bytes)` and `flow_buffer_transition(flow, state)` - an engine RenderFlow
   BUFFER by name (`flow_register`), as `flow_texture` / `flow_transition` are for textures: the clustered lights' lists, for
   one. Two entries appended to `rg_host` (the last); API version stays 1.

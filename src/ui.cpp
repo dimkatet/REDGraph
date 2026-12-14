@@ -52,7 +52,7 @@ void say(uint32_t level, const std::string& s) {
   if (const rg_host* h = host()) h->log(level, s.c_str());
 }
 
-void Ping(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void Ping(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) {
     char s[160];
@@ -61,7 +61,7 @@ void Ping(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* 
   }
 }
 
-void Get(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, float* out, int64_t) {
+void Get(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, float* out, const RED4ext::rtti::IType*) {
   RED4ext::CString name;
   RED4ext::GetParameter(frame, &name);
   frame->code++;  // ParamEnd
@@ -70,7 +70,7 @@ void Get(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, float* out, int64_t
   if (out) *out = v;
 }
 
-void Set(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, bool* out, int64_t) {
+void Set(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, bool* out, const RED4ext::rtti::IType*) {
   RED4ext::CString name;
   float v = 0.0f;
   RED4ext::GetParameter(frame, &name);
@@ -114,19 +114,19 @@ void log_report(const char* why, const std::string& s) {
   }
 }
 
-void Status(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void Status(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   const std::string s = status();
   log_report("RG_Status()", s);
   if (out) *out = RED4ext::CString(s.c_str());
 }
 
-void Clients(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void Clients(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString(core::clients::report().c_str());
 }
 
-void Profile(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void Profile(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   float delay = 0.0f, seconds = 0.0f;
   RED4ext::GetParameter(frame, &delay);
   RED4ext::GetParameter(frame, &seconds);
@@ -134,12 +134,12 @@ void Profile(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CStrin
   if (out) *out = RED4ext::CString(core::prof::arm(delay, seconds).c_str());
 }
 
-void ProfileState(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void ProfileState(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString((core::prof::state() + "\n" + core::prof::report()).c_str());
 }
 
-void AB(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void AB(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   RED4ext::CString spec;
   float block = 0.0f, settle = 0.0f, pairs = 0.0f;
   RED4ext::GetParameter(frame, &spec);
@@ -152,29 +152,29 @@ void AB(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* ou
   if (out) *out = RED4ext::CString(r.c_str());
 }
 
-void ABState(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void ABState(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString(core::ab::state().c_str());
 }
 
-void ABSwitches(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void ABSwitches(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString(core::ab::switches().c_str());
 }
 
-void GpuTiming(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void GpuTiming(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString(core::gpu_timing::report().c_str());
 }
 
 // ---- the render graph debug module (core/graph_debug.hpp has the report format) ----
 
-void Graph(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void Graph(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   frame->code++;  // ParamEnd
   if (out) *out = RED4ext::CString(core::graph_debug::on() ? core::graph_debug::report().c_str() : "");
 }
 
-void GraphNode(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void GraphNode(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   int32_t gen = 0, index = 0;
   bool on = false, force = false;
   RED4ext::GetParameter(frame, &gen);
@@ -186,7 +186,7 @@ void GraphNode(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CStr
   if (out) *out = RED4ext::CString(r.c_str());
 }
 
-void GraphShader(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void GraphShader(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   int32_t gen = 0, row = 0, where = 0;
   bool on = false;
   RED4ext::GetParameter(frame, &gen);
@@ -198,7 +198,7 @@ void GraphShader(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CS
   if (out) *out = RED4ext::CString(r.c_str());
 }
 
-void GraphRuleOff(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void GraphRuleOff(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   int32_t rule = 0;
   RED4ext::GetParameter(frame, &rule);
   frame->code++;  // ParamEnd
@@ -207,7 +207,7 @@ void GraphRuleOff(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::C
 }
 
 // action: 0 = a new census on the executing graph, 1 = every removal and skip off.
-void GraphAction(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, bool* out, int64_t) {
+void GraphAction(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, bool* out, const RED4ext::rtti::IType*) {
   int32_t action = 0;
   RED4ext::GetParameter(frame, &action);
   frame->code++;  // ParamEnd
@@ -219,7 +219,7 @@ void GraphAction(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, bool* out, 
 
 // ---- [Dev] Readback (rg_dev.h has the spec) ----
 
-void Readback(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, int32_t* out, int64_t) {
+void Readback(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, int32_t* out, const RED4ext::rtti::IType*) {
   RED4ext::CString spec;
   RED4ext::GetParameter(frame, &spec);
   frame->code++;  // ParamEnd
@@ -227,7 +227,7 @@ void Readback(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, int32_t* out, 
   if (out) *out = id;
 }
 
-void ReadbackResult(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, int64_t) {
+void ReadbackResult(RED4ext::IScriptable*, RED4ext::CStackFrame* frame, RED4ext::CString* out, const RED4ext::rtti::IType*) {
   int32_t id = 0;
   RED4ext::GetParameter(frame, &id);
   frame->code++;  // ParamEnd

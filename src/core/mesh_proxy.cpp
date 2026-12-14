@@ -1,3 +1,4 @@
+#include "context251.hpp"
 // Mesh proxies (2026-10-31; docs/plan-mesh-proxy.md): the engine's mesh render proxies (CRenderProxy_Mesh) to the
 // clients - which component / entity / mesh a proxy is, its own chunk table, and a per-proxy switch that takes chunks
 // out of passes through the engine's OWN test (the chunk's render mask, EMeshChunkFlags, in the proxy's
@@ -50,10 +51,9 @@ namespace {
 using namespace e231;
 
 // 2.5, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
-constexpr uintptr_t kMorphMeshVtable = 0x30b12a8;
-constexpr uintptr_t kMeshSetupRenderData = 0x623d8c;
-constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
-                                                0x48, 0x89, 0x7c, 0x24, 0x20};
+constexpr uintptr_t kMorphMeshVtable = 0x49b35e8;
+constexpr uintptr_t kMeshSetupRenderData = 0x3547970;
+constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48,0x8b,0xc4,0x55,0x48,0x8d,0x68,0xb9,0x48,0x81,0xec,0x0,0x1,0x0,0x0};
 uint32_t g_stream_index_subs = 0;
 bool g_att_morph_indices = false;
 
@@ -563,7 +563,7 @@ uint32_t morph_buffer(uintptr_t proxy) {
 }
 
 uint8_t* recording_context() {
-  return reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+  return core::port251::context();
 }
 
 template <typename T>
@@ -641,7 +641,7 @@ void publish_stream(const MorphWrite& write, rg_handle handle, uint32_t subs) {
   if (!render_flow::engine_buffer_span(write.id, &resource, &offset, &bytes)) return;
 
   // Flush the producer's pending UAV barrier, then return the whole buffer to the state in the engine's tracker.
-  reinterpret_cast<void (*)(void*)>(g_base + kFlushPendingBarriers)(write.ctx);
+  core::port251::flush(write.ctx);
   D3D12_RESOURCE_BARRIER barrier{};
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
@@ -716,7 +716,8 @@ void fire(uint32_t subs, uint32_t event, const rg_mesh_proxy_info& info) {
 
 using CtorFn = void* (*)(void*, const void*);
 CtorFn g_orig_ctor = nullptr;
-CtorFn g_orig_morph_ctor = nullptr;
+using FactoryFn = void** (*)(void*,void**,const void*,void*);
+FactoryFn g_orig_morph_ctor = nullptr;
 void note_created(void* self, const void* info, bool morph) {
   uint64_t init = 0;
   if (!self || !info || !read_u64(reinterpret_cast<uintptr_t>(info), &init) || !init) return;
@@ -789,10 +790,13 @@ void* d_ctor(void* self, const void* info) {
   return r;
 }
 
-void* d_morph_ctor(void* self, const void* info) {
-  void* r = g_orig_morph_ctor(self, info);
-  // The base constructor has already run but must leave this setup for the derived constructor.
-  note_created(r, info, true);
+// The derived constructor is inlined in CRenderInterface::CreateProxy in 2.51.
+void** d_morph_ctor(void* self, void** out, const void* info, void* builder) {
+  void** r = g_orig_morph_ctor(self,out,info,builder);
+  uint64_t table{};
+  if (r == out && out && *out && read_u64(reinterpret_cast<uintptr_t>(*out), &table) &&
+      table == g_base + kMorphProxyVtable)
+    note_created(*out,info,true);
   return r;
 }
 
@@ -1198,7 +1202,9 @@ void attach() {
     return (s.flags & RG_MPF_INCLUDE_MORPH) != 0;
   });
   if (g_att_dtor && wants_morph) {
-    g_att_morph_ctor = attach_hook(kMorphProxyCtor, kMorphProxyCtorRet, reinterpret_cast<void*>(&d_morph_ctor),
+    constexpr uint8_t factory[] = {0x48,0x89,0x5c,0x24,0x20,0x56,0x57,0x41,0x57,0x48,0x83,0xec,0x20,0x49,0x8b};
+    g_att_morph_ctor = call_site_ok(g_base,kMorphBaseCtorRet,kMeshProxyCtor) &&
+        attach_hook_head(kMorphProxyCtor, factory, sizeof factory, reinterpret_cast<void*>(&d_morph_ctor),
                                    reinterpret_cast<void**>(&g_orig_morph_ctor), "morph mesh proxy ctor");
     g_att_morph_setup = g_att_morph_ctor && attach_hook(kMorphSetupRenderProxy, kMorphSetupRenderProxyRet,
         reinterpret_cast<void*>(&d_morph_setup), reinterpret_cast<void**>(&g_orig_morph_setup), "morph mesh proxy setup");
@@ -1211,8 +1217,7 @@ void attach() {
                                        reinterpret_cast<void**>(&g_orig_morph_flush), "morph proxy FlushWeights");
     if (g_att_morph_flush && g_stream_subs &&
         call_site_ok(g_base, kMorphAddBarrierRet, kMorphUavBarrier) &&
-        std::memcmp(reinterpret_cast<const void*>(g_base + kFlushPendingBarriers), kFlushPendingBarriersHead,
-                    sizeof kFlushPendingBarriersHead) == 0) {
+        call_site_ok(g_base,kRaysRootParamsRet,kUpdateRootParams)) {
       g_att_morph_barrier = attach_hook(kMorphUavBarrier, kMorphRestoreBarrierRet,
           reinterpret_cast<void*>(&d_morph_barrier), reinterpret_cast<void**>(&g_orig_morph_barrier),
           "morph vertex stream producer barriers");

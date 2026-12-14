@@ -1,7 +1,9 @@
 # REDGraph
 
-A render host for **Cyberpunk 2077 2.31**: a RED4ext plugin that opens the game's renderer to other plugins. A client
-plugin can:
+REDGraph is a RED4ext plugin that opens the **Cyberpunk 2077** renderer to other plugins. This branch targets
+game 2.51. See the [changelog](CHANGELOG.md#unreleased) for current limitations.
+
+A client plugin can:
 
 * replace an engine shader with its own bytecode and switch between versions live, optionally only inside one
   render-graph node;

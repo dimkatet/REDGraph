@@ -1,3 +1,4 @@
+#include "context251.hpp"
 // M5: the engine's render graph from the inside (docs/internals.md). One hook, CRenderNodeBase::Process: the node and
 // its SRenderNodeImplContext on the recording thread, nested for group members. On it:
 //   * current_node() - for graph_probe's census, M11, the debug skip;
@@ -44,7 +45,7 @@ using namespace e231;
 using Process_t = void (*)(const void* node, const void* ctx, void* builder);
 using GetResource_t = uint32_t* (*)(const void* data, uint32_t* out, const uint32_t* tag, uint8_t thread, bool b);
 using HandleRequest_t = bool (*)(void* data, const void* request, uint8_t thread);
-using GetCtx_t = void* (*)();
+using GetCtx_t = uint8_t* (*)();
 using Transition_t = void (*)(void* cl_ctx, uint32_t texture, uint32_t state, uint32_t subresource);
 using TransitionBuffer_t = void (*)(void* cl_ctx, uint32_t buffer, uint32_t state);
 using Flush_t = void (*)(void* cl_ctx);
@@ -358,11 +359,20 @@ uint64_t node_name_hash(const void* node) {
 bool attach() {
   if (!g_want.load()) return false;
   g_get_resource = reinterpret_cast<GetResource_t>(g_base + kFlowGetTexture);
-  g_handle_request = reinterpret_cast<HandleRequest_t>(g_base + kFlowHandleRequest);
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  // 2.51 split declaration and execution. Never record a phase-2 request as a new declaration.
+  g_handle_request = [](void* data, const void* request, uint8_t thread) -> bool {
+    const auto phase = static_cast<const uint8_t*>(data)[kFlowPhase];
+    if (phase == 1) return reinterpret_cast<HandleRequest_t>(g_base + kFlowHandleRequest)(data, request, thread);
+    if (phase == 2) {
+      reinterpret_cast<void (*)(void*, const void*, uint8_t)>(g_base + kFlowConsume)(data, request, thread);
+      return true;
+    }
+    return false;
+  };
+  g_get_ctx = core::port251::context;
   g_transition = reinterpret_cast<Transition_t>(g_base + kTransitionTexture);
   g_transition_buffer = reinterpret_cast<TransitionBuffer_t>(g_base + kTransitionBuffer);
-  g_flush = reinterpret_cast<Flush_t>(g_base + kFlushPendingBarriers);
+  g_flush = core::port251::flush;
   g_allocate_range = reinterpret_cast<AllocateRange_t>(g_base + kAllocateRange);
   g_restore_state = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
   g_attached = attach_hook(kNodeProcess, kGroupProcessRet, reinterpret_cast<void*>(&d_process),

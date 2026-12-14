@@ -637,7 +637,7 @@ void fire_device_ready() {
 
 bool attach_hook(uintptr_t rva, uintptr_t ret_rva, void* detour, void** orig, const char* what) {
   if (!e231::call_site_ok(g_base, ret_rva, rva)) {
-    g_sdk->logger->WarnF(g_handle, "host: %s - the call site is not game 2.31's, NOT attached", what);
+    g_sdk->logger->WarnF(g_handle, "host: %s - renderer call site unavailable, NOT attached", what);
     return false;
   }
   if (!g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(g_base + rva), detour, orig)) {
@@ -648,8 +648,8 @@ bool attach_hook(uintptr_t rva, uintptr_t ret_rva, void* detour, void** orig, co
 }
 
 bool attach_hook_head(uintptr_t rva, const uint8_t* head, size_t n, void* detour, void** orig, const char* what) {
-  if (std::memcmp(reinterpret_cast<const void*>(g_base + rva), head, n) != 0) {
-    g_sdk->logger->WarnF(g_handle, "host: %s - its first bytes are not game 2.5's (or another plugin hooked it), NOT "
+  if (!rva || !head || !n || std::memcmp(reinterpret_cast<const void*>(g_base + rva), head, n) != 0) {
+    g_sdk->logger->WarnF(g_handle, "host: %s - unrecognized or unavailable entry, NOT "
                          "attached", what);
     return false;
   }

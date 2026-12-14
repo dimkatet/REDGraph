@@ -12,8 +12,13 @@ if(RED4EXT_SDK_DIR)
   add_subdirectory("${RED4EXT_SDK_DIR}" "${CMAKE_BINARY_DIR}/RED4ext.SDK" EXCLUDE_FROM_ALL)
 else()
   include(FetchContent)
-  FetchContent_Declare(red4ext_sdk GIT_REPOSITORY https://github.com/WopsS/RED4ext.SDK.git
-                       GIT_TAG 0f5eba42a4cf3a1161ad3de0b4ed6f1901ec169e)  # the commit REDGraph is built against
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  # RED4ext.SDK PR 241 supplies the 2.51 runtime and callback ABI. Keep both SDK pins in sync.
+  FetchContent_Declare(red4ext_sdk
+    URL https://codeload.github.com/WopsS/RED4ext.SDK/zip/b7dcc7406965258dcf65539e6a753c4b910b94e6
+    URL_HASH SHA256=51f2faa53ec115d088f3b6189bb26f6ff1c5006b4374f90ba32e756fd905a3c1)
   FetchContent_MakeAvailable(red4ext_sdk)
 endif()
 

@@ -1,3 +1,4 @@
+#include "context251.hpp"
 // BLAS census ([Diagnostics] BlasCensus, 2026-10-17): which BLAS geometry - if any - carries the mesh a raster draw
 // draws. The census names no shader itself: CLIENTS register what to watch (rg_host::census_watch) - vertex shaders,
 // whose every indexed draw is joined to the BLAS triangle geometries the engine built, by the index buffer's GPU VA +
@@ -163,7 +164,7 @@ void patch_vtable() {
   int expect = 0;
   if (!g_vt_state.compare_exchange_strong(expect, 1)) return;
   using GetCtx_t = uint8_t* (*)();
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = core::port251::context();
   void* cl = ctx ? *reinterpret_cast<void**>(ctx + kCtxCmdList) : nullptr;
   void** vt = cl ? *reinterpret_cast<void***>(cl) : nullptr;
   DWORD old = 0;

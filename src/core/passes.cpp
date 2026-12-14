@@ -1,7 +1,6 @@
+#include "context251.hpp"
 // M4 (docs/internals.md "Work on the engine's command list (M4)"): client work on the ENGINE's command list, after a compute dispatch.
-// One post-hook on GpuApi::DispatchCompute (GetCommandListContext -> SetupForDispatch -> ctx+0x30->Dispatch) and one on
-// GpuApi::DispatchIndirectCompute (the same with ExecuteIndirect - the fog's 5c7ab952, the clouds' 3dd31a42, the tiled
-// lights), attached only if some client registered a companion, a pass or a subscription.
+// Observe CRenderShaderCompute::Dispatch and DispatchIndirect only when a companion, pass or subscription needs them.
 //
 // A request is made from INSIDE the dispatch being recorded - from a client's SUBSCRIPTION (M4c: fn runs right after
 // the engine's Dispatch of a shader it subscribed to, before anything below), or from an outside event that fires
@@ -38,8 +37,8 @@ namespace {
 
 using namespace e231;
 
-using DispatchCompute_t = void (*)(uint32_t x, uint32_t y, uint32_t z, uint32_t cu);
-using DispatchIndirect_t = void (*)();
+using DispatchCompute_t = void (*)(void*, uint32_t x, uint32_t y, uint32_t z, uint32_t cu);
+using DispatchIndirect_t = void (*)(void*);
 using GetD3DBuffer_t = ID3D12Resource* (*)(const uint32_t* buffer_ref);
 using GetCtx_t = uint8_t* (*)();
 using RestoreState_t = void (*)(ID3D12GraphicsCommandList* cl);
@@ -156,6 +155,10 @@ void after_engine_dispatch(const rg_dispatch_info& info) {
   if (const uint32_t subs = pso::bound_subs_take()) run_subs(subs, info);
   if (!t_pending.set && !t_after.set) return;
   uint8_t* ctx = g_get_ctx();
+  if (!ctx) {
+    t_pending.set = t_after.set = false;
+    return;
+  }
   if (t_pending.set) {
     t_pending.set = false;
     const Pending p = t_pending;
@@ -169,22 +172,22 @@ void after_engine_dispatch(const rg_dispatch_info& info) {
   if (t_after.set) run_after(ctx);  // after the companion: a pass may read what it wrote
 }
 
-void d_dispatch(uint32_t x, uint32_t y, uint32_t z, uint32_t cu) {
+void d_dispatch(void* self, uint32_t x, uint32_t y, uint32_t z, uint32_t cu) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_dispatch(x, y, z, cu);
+    g_orig_dispatch(self, x, y, z, cu);
   }
   after_engine_dispatch({x, y, z, 0});
 }
 
-void d_dispatch_indirect() {
+void d_dispatch_indirect(void* self) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_indirect();
+    g_orig_indirect(self);
   }
   after_engine_dispatch({0, 0, 0, RG_DISPATCH_INDIRECT});
 }
@@ -253,6 +256,7 @@ namespace {
 void on_draw(const rg_draw_info& info) {
   uint8_t* ctx = g_get_ctx();
   ID3D12PipelineState *engine = nullptr, *bound = nullptr;
+  if (!ctx) return;
   const uint32_t mask = pso::draw_bound(ctx, &engine, &bound);
   if (!mask) return;
   DrawNow& d = t_draw;
@@ -556,12 +560,14 @@ bool needed(bool companions) {
 }
 
 bool attach() {
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = core::port251::context;
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
-  g_attached = attach_hook(kDispatchCompute, kRenderShaderComputeRet, reinterpret_cast<void*>(&d_dispatch),
+  constexpr uint8_t direct[] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20};
+  constexpr uint8_t indirect[] = {0x48, 0x83, 0xec, 0x48, 0x8b, 0x41, 0x20, 0xff, 0xc8, 0x3d, 0xfe, 0xff, 0xff, 0x7f, 0xf};
+  g_attached = attach_hook_head(kDispatchCompute, direct, sizeof direct, reinterpret_cast<void*>(&d_dispatch),
                            reinterpret_cast<void**>(&g_orig_dispatch), "GpuApi::DispatchCompute");
   if (g_attached)
-    g_indirect_attached = attach_hook(kDispatchIndirectCompute, kRenderShaderComputeIndirectRet,
+    g_indirect_attached = attach_hook_head(kDispatchIndirectCompute, indirect, sizeof indirect,
                                       reinterpret_cast<void*>(&d_dispatch_indirect),
                                       reinterpret_cast<void**>(&g_orig_indirect), "GpuApi::DispatchIndirectCompute");
   g_sdk->logger->InfoF(g_handle, "pso swap: companions / after-dispatch passes / subscriptions %s%s",
@@ -569,7 +575,11 @@ bool attach() {
                        !g_attached ? "" : g_indirect_attached ? " + DispatchIndirectCompute post-hook"
                                                               : " - indirect dispatches NOT seen");
   if (has_draw_subs() || readback::on()) {
-    g_get_d3d_buffer = reinterpret_cast<GetD3DBuffer_t>(g_base + kGetD3DBuffer);
+    g_get_d3d_buffer = [](const uint32_t* ref) -> ID3D12Resource* {
+      auto* data = *reinterpret_cast<uint8_t**>(g_base + kDeviceData);
+      if (!data || !ref || !*ref || *ref > 32768) return nullptr;
+      return *reinterpret_cast<ID3D12Resource**>(data + kBufContainer + (*ref - 1) * kBufferStride + kBufResource);
+    };
     uint32_t ok = 0;
     for (DrawHook& k : g_draw_hooks) ok += (k.attached = attach_hook(k.rva, k.ret, k.detour, k.orig, k.name)) ? 1u : 0u;
     const uint32_t all = sizeof(g_draw_hooks) / sizeof(g_draw_hooks[0]);

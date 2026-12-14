@@ -18,9 +18,9 @@
 namespace engine_blocks {
 namespace {
 
-// 2.31 RVAs (cp2077-symbols data/names_by_address.csv, ea - 0x140000000).
-constexpr uintptr_t kUpdate3 = 0x334328;  // ?UpdateBuffer@GpuApi@@YAXUBufferRef@1@IPEBX@Z
-constexpr uintptr_t kRawCS = 0x41a780;    // ?SetComputeShaderConstsRaw@GpuApi@@YAXIPEBX@Z
+// 2.51 RVAs (cp2077-symbols data/names_by_address.csv, ea - 0x140000000).
+constexpr uintptr_t kUpdate3 = 0x38e94a0;  // GpuApi::UnlockBuffer(const BufferRef&)
+constexpr uintptr_t kRawCS = 0x3901bb0;    // ?SetComputeShaderConstsRaw@GpuApi@@YAXIPEBX@Z
 enum Fn : uint8_t { kFnUpdate3 = 0, kFnRawCS = 1, kFns = 2 };
 
 // THE CATALOG - append only (an index is an id clients hold). name = the writing engine function (cp2077-symbols);
@@ -35,22 +35,26 @@ struct Entry {
 };
 const Entry kCatalog[] = {
     // 0-3: rg_engine_block of API v1 (RG_ENGINE_FOG_B6, _CLOUD_BAKE_B6, _CLOUD_WORLD_B6, _CB12) - always captured.
-    {"CRenderVolumetricFogManager::Update", kFnRawCS, 0x7f93f0, 0,
+    {"CRenderVolumetricFogManager::Update", kFnRawCS, 0x33e4d07, 0,
      "the volumetric fog CS constants (b6, SVolFogConstants)"},
-    {"CRenderNode_RenderVolumetricCloudsLighting::Execute", kFnRawCS, 0x7f3896, 0,
+    {"CRenderNode_RenderVolumetricCloudsLighting::Execute", kFnRawCS, 0x3579795, 0,
      "the volumetric clouds lighting CS constants (b6 of its self-shadow bake, 53c455b6)"},
-    {"CRenderNode_RenderVolumetricClouds::Execute", kFnRawCS, 0x7f2672, 0,
+    {"CRenderNode_RenderVolumetricClouds::Execute", kFnRawCS, 0x357a198, 0,
      "the volumetric clouds CS constants (b6, VolumetricCludsState, 192 B; 3dd31a42)"},
-    {"CRenderInterface::CalculateSharedConstants", kFnUpdate3, 0x229cf54, 2512,
+    {"CRenderInterface::CalculateSharedConstants", kFnUpdate3, 0x34ea56b, 2576,
      "the shared per-frame constants (cb12)"},
 };
 constexpr uint32_t kCount = sizeof(kCatalog) / sizeof(kCatalog[0]);
 constexpr uint32_t kLegacy = 4;      // always captured
-constexpr uint32_t kMaxBytes = 4096; // the most of one block kept (cb12 is 2512 B since 2.5)
+constexpr uint32_t kMaxBytes = 4096; // the most of one block kept (cb12 is 2576 B since 2.51)
 
-// Every parameter is declared register-wide and forwarded untouched: BufferRef is 4 bytes and trivially copyable
-// (passed in a register).
-using Update3_t = void (*)(uint64_t buf, uint64_t a, const void* data);
+// CalculateSharedConstants now writes CB12 directly into the mapped range.
+constexpr uintptr_t kLock = 0x38e9320, kLockRet = 0x34ea548;
+using LockFn = void* (*)(const uint32_t*, uint32_t, uint32_t, uint32_t);
+using Update3_t = void (*)(const uint32_t*);
+LockFn original_lock = nullptr;
+struct Mapping { const uint32_t* ref; void* mapped; };
+thread_local Mapping cb12{};
 using RawCS_t = void (*)(uint64_t size, const void* data);
 Update3_t g_update3 = nullptr;
 RawCS_t g_raw_cs = nullptr;
@@ -78,8 +82,9 @@ void store(uint32_t id, const void* data, uint32_t n) {
   AcquireSRWLockExclusive(&g_lock);
   std::memcpy(b.data, data, c);
   b.size = n;
-  ++b.seq;
+  const bool first = ++b.seq == 1;
   ReleaseSRWLockExclusive(&g_lock);
+  if (first) g_sdk->logger->InfoF(g_handle,"engine blocks: observed %s (%u bytes)", kCatalog[id].name, n);
   core::bindings::on_engine_block(id, data, c);  // cbuffers fed from it (host API)
 }
 
@@ -93,11 +98,19 @@ void capture(Fn fn, uintptr_t ret, const void* data, uint64_t n) {
     }
 }
 
-void d_update3(uint64_t buf, uint64_t a, const void* data) {
-  core::prof::Scope prof_scope(core::prof::kEngineBlock);
-  capture(kFnUpdate3, reinterpret_cast<uintptr_t>(_ReturnAddress()), data, a);
-  core::prof::Pause engine;
-  g_update3(buf, a, data);
+void* on_lock(const uint32_t* ref, uint32_t flags, uint32_t offset, uint32_t size) {
+  void* address = original_lock(ref, flags, offset, size);
+  if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + kLockRet)
+    cb12 = {ref, size == 2576 && offset == 0 ? address : nullptr};
+  return address;
+}
+void d_update3(const uint32_t* ref) {
+  if (ref && ref == cb12.ref) {
+    void* data = cb12.mapped;
+    cb12 = {};
+    capture(kFnUpdate3, reinterpret_cast<uintptr_t>(_ReturnAddress()), data, 2576);
+  }
+  g_update3(ref);
 }
 
 void d_raw_cs(uint64_t size, const void* data) {
@@ -122,7 +135,7 @@ bool flag_file(const wchar_t* name) {
   return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-// The exe is 2.31 iff the return address sits right after an E8 call whose target is exactly the hooked function.
+// The exe is 2.51 iff the return address sits right after an E8 call whose target is exactly the hooked function.
 bool call_site_ok(uintptr_t base, uintptr_t ret_rva, uintptr_t target_rva) {
   const auto* p = reinterpret_cast<const uint8_t*>(base + ret_rva - 5);
   if (p[0] != 0xE8) return false;
@@ -138,22 +151,30 @@ void arm_locked(uint32_t id) {
   const Entry& e = kCatalog[id];
   const uintptr_t target = e.fn == kFnUpdate3 ? kUpdate3 : kRawCS;
   if (!call_site_ok(base, e.ret, target)) {
-    g_sdk->logger->WarnF(g_handle, "engine blocks: %s - the call site is not game 2.31's, NOT captured", e.name);
+    g_sdk->logger->WarnF(g_handle, "engine blocks: %s - the call site is not game 2.51's, NOT captured", e.name);
     return;
   }
   if (!g_fn_attached[e.fn]) {
     // A jmp already in a prologue = another plugin hooked it before us (FilmGrainFix does SetComputeShaderConstsRaw).
     g_sdk->logger->InfoF(g_handle, "engine blocks: prologue byte of %s 0x%02x",
-                         e.fn == kFnUpdate3 ? "UpdateBuffer" : "SetComputeShaderConstsRaw",
+                         e.fn == kFnUpdate3 ? "UnlockBuffer" : "SetComputeShaderConstsRaw",
                          *reinterpret_cast<const uint8_t*>(base + target));
+    if (e.fn == kFnUpdate3 &&
+        (!call_site_ok(base,kLockRet,kLock) ||
+         !g_sdk->hooking->Attach(g_handle,reinterpret_cast<void*>(base+kLock),
+                                  reinterpret_cast<void*>(&on_lock),reinterpret_cast<void**>(&original_lock)))) {
+      g_sdk->logger->Warn(g_handle,"engine blocks: cannot observe shared constant mapping");
+      return;
+    }
     const bool ok = e.fn == kFnUpdate3
                         ? g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
                                                  reinterpret_cast<void*>(&d_update3), reinterpret_cast<void**>(&g_update3))
                         : g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
                                                  reinterpret_cast<void*>(&d_raw_cs), reinterpret_cast<void**>(&g_raw_cs));
     if (!ok) {
+      if (e.fn == kFnUpdate3) g_sdk->hooking->Detach(g_handle,reinterpret_cast<void*>(base+kLock));
       g_sdk->logger->WarnF(g_handle, "engine blocks: %s did not attach - %s NOT captured",
-                           e.fn == kFnUpdate3 ? "UpdateBuffer" : "SetComputeShaderConstsRaw", e.name);
+                           e.fn == kFnUpdate3 ? "UnlockBuffer" : "SetComputeShaderConstsRaw", e.name);
       return;
     }
     g_fn_attached[e.fn] = true;
@@ -195,6 +216,7 @@ void attach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
 void detach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
   std::lock_guard<std::mutex> lock(g_attach_mutex);
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  if (g_fn_attached[kFnUpdate3]) sdk->hooking->Detach(handle,reinterpret_cast<void*>(base+kLock));
   if (g_fn_attached[kFnUpdate3]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kUpdate3));
   if (g_fn_attached[kFnRawCS]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kRawCS));
   g_fn_attached[kFnUpdate3] = g_fn_attached[kFnRawCS] = false;
