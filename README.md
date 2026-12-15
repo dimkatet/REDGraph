@@ -1,6 +1,6 @@
 # REDGraph
 
-A render host for **Cyberpunk 2077 2.31**: a RED4ext plugin that opens the game's renderer to other plugins. A client
+A render host for **Cyberpunk 2077 2.51**: a RED4ext plugin that opens the game's renderer to other plugins. A client
 plugin can:
 
 * replace an engine shader with its own bytecode and switch between versions live, optionally only inside one
@@ -12,6 +12,8 @@ plugin can:
 
 Several clients can run at once. REDGraph arbitrates between them, and its CET window shows who registered what. It
 needs no ReShade and touches no game files.
+
+Requires [RED4ext 1.32.0](https://github.com/wopss/RED4ext/releases/tag/v1.32.0).
 
 ## For modders
 
@@ -26,14 +28,14 @@ target_link_libraries(my_mod PRIVATE REDGraph::api)
 
 ## Building
 
-Windows, Visual Studio 2022 or later with the C++ tools, CMake 3.20+.
+Windows, Visual Studio 2022 or later with the C++ tools, CMake 3.21+.
 
 ```
 cmake -B build -A x64
 cmake --build build --config Release
 ```
 
-CMake fetches [RED4ext.SDK](https://github.com/WopsS/RED4ext.SDK) at a pinned commit; `-DRG_RED4EXT_SDK_DIR=<checkout>`
+CMake fetches [RED4ext.SDK 1.1.0](https://github.com/wopss/RED4ext.SDK/tree/1.1.0); `-DRG_RED4EXT_SDK_DIR=<checkout>`
 uses yours. If the clone fails with "Filename too long", run `git config --global core.longpaths true` or use a
 shorter build folder.
 

@@ -26,8 +26,7 @@
 // The ONE hook on the global
 // DispatchRays (0x142934058 - also the census's rows, graph_probe::on_dispatch_rays) finds the dispatch's state object,
 // the library baked into it and its raygen group (a4 -> the entry's names); for a variant of that raygen, on and in
-// scope, it arms a thread-local override for the length of the call, and the hook on GetShaderGroupIdentifier - which
-// GpuApi::DispatchRays calls for exactly that raygen record - returns the variant's identifier instead.
+// scope, it arms a thread-local override for the matching GetShaderIdentifier call inside GpuApi::DispatchRays.
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -37,6 +36,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -967,15 +967,12 @@ void forget_slot(const void* slot);  // below, with the identifier cache
 void lss_apply_once();               // below, with the NvAPI pipeline options (LSS): once, at the first state object
 void note_pipeline_options(const void* out, const uint32_t* in);  // below: the options a pipeline was created under
 
-void maybe_hook_props(void* out);
-
 bool d_create(void* out, const uint32_t* in) {
   if (g_sub_attached) hook_dev_create_so_once();
   t_baked = 0;
   lss_apply_once();  // LSS (RG_HIT_GROUP_LSS): the host's own NvAPI pipeline options, before the first state object
   forget_slot(out);  // `out` is the state-object slot DispatchRays reads (rt_entry): its cached identifiers go
   const bool ok = create(out, in);
-  if (ok) maybe_hook_props(out);
   forget_slot(out);  // and anything cached while it was being built
   if (ok) note_entry(out, t_baked);
   if (ok) note_pipeline_options(out, in);
@@ -1050,17 +1047,17 @@ uint32_t variant_exports(uint32_t lib, D3D12_EXPORT_DESC* out, uint32_t max) {
 
 using Rays_t = void (*)(uint32_t so, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7,
                         uint32_t a8, uint32_t buffer);
-using Gsgi_t = const void* (*)(uint32_t id, uint32_t group);
 Rays_t g_orig_rays = nullptr;
-Gsgi_t g_orig_gsgi = nullptr;
-bool g_rays_attached = false, g_gsgi_attached = false, g_rays_census = false;
+bool g_rays_attached = false, g_raygen_variants = false, g_rays_census = false;
+ID3D12StateObjectProperties* hook_shader_identifier(const uint8_t* entry);
 struct Override {
   uint32_t id, group;
   Var* v;
+  ID3D12StateObjectProperties* props;
   bool set;
 };
 thread_local Override t_ovr{};
-thread_local bool t_ran = false;  // d_gsgi handed out a variant's identifier in this DispatchRays
+thread_local bool t_ran = false;  // GetShaderIdentifier handed out a variant's identifier in this DispatchRays
 thread_local bool t_undelivered = false;  // ... did NOT, because a lease of its library did not land
 // the raygen group names seen per library, for the log (the first few)
 std::atomic<uint32_t> g_names_logged{0};
@@ -1126,7 +1123,9 @@ void arm_variant(uint32_t so, uint32_t group) {
     }
     if (!best || g_libs[v.lib].priority > g_libs[best->lib].priority) best = &v;
   }
-  if (best) t_ovr = {id, group, best, true};
+  if (best) {
+    if (auto* props = hook_shader_identifier(entry)) t_ovr = {id, group, best, props, true};
+  }
 }
 
 }  // namespace
@@ -1682,14 +1681,7 @@ void d_rays(uint32_t so, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uin
   t_ran = false;
   t_undelivered = false;
   bindings::rt_begin();
-  if (g_gsgi_attached && g_nvar.load(std::memory_order_relaxed)) {
-    uint32_t id = 0;
-    if (const uint8_t* entry = rt_entry(so, &id)) {
-      auto* dev = *reinterpret_cast<uint8_t* const*>(g_base + kDeviceData);
-      if (dev && id) maybe_hook_props(dev + kRtStateObjects + size_t(id - 1) * kRtStateObjectStride);
-    }
-    arm_variant(so, a4);
-  }
+  if (g_raygen_variants) arm_variant(so, a4);
   const Var* const armed = t_ovr.set ? t_ovr.v : nullptr;
   ID3D12GraphicsCommandList* tcl = nullptr;
   const uint32_t timed = gpu_timing::active() ? time_rays(so, a4, &tcl) : 0;
@@ -1730,7 +1722,8 @@ void forget_slot(const void* slot) {
 
 using GetShaderId_t = void*(STDMETHODCALLTYPE*)(ID3D12StateObjectProperties*, LPCWSTR);
 GetShaderId_t g_orig_get_shader_id = nullptr;
-SRWLOCK g_props_vt_lock = SRWLOCK_INIT;
+std::once_flag g_shader_id_once;
+void* g_shader_id_target = nullptr;
 
 const void* identifier(const void* slot, ID3D12StateObjectProperties* props, const Var& v) {
   AcquireSRWLockShared(&g_ids_lock);
@@ -1739,7 +1732,7 @@ const void* identifier(const void* slot, ID3D12StateObjectProperties* props, con
     if (g_ids[i].slot == slot && g_ids[i].props == props && g_ids[i].var == &v) ident = g_ids[i].ident;
   ReleaseSRWLockShared(&g_ids_lock);
   if (ident) return ident;
-  ident = g_orig_get_shader_id ? g_orig_get_shader_id(props, v.variant) : props->GetShaderIdentifier(v.variant);
+  ident = g_orig_get_shader_id(props, v.variant);
   if (!ident) return nullptr;
   AcquireSRWLockExclusive(&g_ids_lock);
   if (g_nids < kIdCache) g_ids[g_nids++] = {slot, props, &v, ident};  // full: no cache, still correct
@@ -1749,7 +1742,8 @@ const void* identifier(const void* slot, ID3D12StateObjectProperties* props, con
 
 void* STDMETHODCALLTYPE d_get_shader_id(ID3D12StateObjectProperties* props, LPCWSTR name) {
   Override& o = t_ovr;
-  if (o.set) {
+  if (o.set && o.props == props && name && std::wcscmp(name, o.v->raygen) == 0) {
+    prof::Scope prof_scope(prof::kGsgi);
     o.set = false;
     Var& v = *o.v;
     char why[128];
@@ -1778,7 +1772,7 @@ void* STDMETHODCALLTYPE d_get_shader_id(ID3D12StateObjectProperties* props, LPCW
     }
     auto* dev = *reinterpret_cast<uint8_t* const*>(g_base + kDeviceData);
     const uint8_t* slot = dev ? dev + kRtStateObjects + size_t(o.id - 1) * kRtStateObjectStride : nullptr;
-    const void* ident = props ? identifier(slot, props, v) : nullptr;
+    const void* ident = identifier(slot, props, v);
     if (ident) {
       t_ran = true;
       if (v.swapped.fetch_add(1, std::memory_order_relaxed) == 0)
@@ -1794,77 +1788,26 @@ void* STDMETHODCALLTYPE d_get_shader_id(ID3D12StateObjectProperties* props, LPCW
   return g_orig_get_shader_id(props, name);
 }
 
-void maybe_hook_props(void* out) {
-  if (!g_gsgi_attached || !out) return;
-  void* props = *reinterpret_cast<void* const*>(static_cast<const uint8_t*>(out) + kRtEntryProps);
-  void** vt = props ? *reinterpret_cast<void***>(props) : nullptr;
-  if (!vt) return;
+ID3D12StateObjectProperties* hook_shader_identifier(const uint8_t* entry) {
+  auto* props = *reinterpret_cast<ID3D12StateObjectProperties* const*>(entry + kRtEntryProps);
+  if (!props) return nullptr;
   constexpr size_t kSlotGetShaderIdentifier = 3;  // ID3D12StateObjectProperties::GetShaderIdentifier
-  if (vt[kSlotGetShaderIdentifier] == reinterpret_cast<void*>(&d_get_shader_id)) return;
-  AcquireSRWLockExclusive(&g_props_vt_lock);
-  if (vt[kSlotGetShaderIdentifier] != reinterpret_cast<void*>(&d_get_shader_id)) {
-    DWORD old = 0;
-    if (VirtualProtect(&vt[kSlotGetShaderIdentifier], sizeof(void*), PAGE_READWRITE, &old)) {
-      if (!g_orig_get_shader_id) g_orig_get_shader_id = reinterpret_cast<GetShaderId_t>(vt[kSlotGetShaderIdentifier]);
-      InterlockedExchangePointer(&vt[kSlotGetShaderIdentifier], reinterpret_cast<void*>(&d_get_shader_id));
-      VirtualProtect(&vt[kSlotGetShaderIdentifier], sizeof(void*), old, &old);
+  void* target = (*reinterpret_cast<void***>(props))[kSlotGetShaderIdentifier];
+  std::call_once(g_shader_id_once, [target] {
+    if (g_sdk->hooking->Attach(g_handle, target, reinterpret_cast<void*>(&d_get_shader_id),
+                               reinterpret_cast<void**>(&g_orig_get_shader_id))) {
+      g_shader_id_target = target;
+    } else {
+      g_sdk->logger->Warn(g_handle, "rt variant: GetShaderIdentifier hook failed");
     }
+  });
+  if (g_shader_id_target == target) return props;
+  if (g_shader_id_target) {
+    static std::atomic<bool> said_other_target{false};
+    if (!said_other_target.exchange(true))
+      g_sdk->logger->Warn(g_handle, "rt variant: another GetShaderIdentifier implementation; using engine raygen");
   }
-  ReleaseSRWLockExclusive(&g_props_vt_lock);
-}
-
-const void* d_gsgi(uint32_t id, uint32_t group) {
-  prof::Scope prof_scope(prof::kGsgi);
-  Override& o = t_ovr;
-  if (o.set && o.id == id && o.group == group) {
-    o.set = false;
-    Var& v = *o.v;
-    // The variant reads OUR leases; the engine's raygen does not. Hand it out only if they landed in THIS dispatch's
-    // tables (UpdateRootParams ran just before, in GpuApi::DispatchRays).
-    char why[128];
-    const uint64_t checks = g_deliv_checks.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (!bindings::rt_delivered(1ull << v.lib, why, sizeof why)) {
-      t_undelivered = true;
-      v.undelivered.fetch_add(1, std::memory_order_relaxed);
-      const uint64_t f = g_deliv_fail.fetch_add(1, std::memory_order_relaxed) + 1;
-      if (f <= 16 || (f & (f - 1)) == 0) {
-        const void* node = render_flow::current_node();
-        const char* nn = node ? RED4ext::CName(render_flow::node_name_hash(node)).ToString() : nullptr;
-        g_sdk->logger->ErrorF(g_handle, "rt variant: %s - %s, node %s, thread %lu: the ENGINE's raygen ran this "
-                              "dispatch instead (#%llu of %llu hand-outs; the first 16 and every 2^n logged)", v.label,
-                              why, nn && *nn ? nn : "(none)", static_cast<unsigned long>(GetCurrentThreadId()),
-                              static_cast<unsigned long long>(f), static_cast<unsigned long long>(checks));
-      }
-      prof::Pause engine;
-      return g_orig_gsgi(id, group);
-    }
-    if ((checks & (checks - 1)) == 0 && (checks == 1 || checks >= 1024)) {
-      char st[200], cnt[600];
-      bindings::rt_state_text(st, sizeof st);
-      bindings::rt_counts_text(cnt, sizeof cnt);
-      g_sdk->logger->InfoF(g_handle, "rt variant: lease delivery checked at %llu hand-outs (%llu failed); this one %s; "
-                           "%s", static_cast<unsigned long long>(checks),
-                           static_cast<unsigned long long>(g_deliv_fail.load()), st, cnt);
-    }
-    auto* dev = *reinterpret_cast<uint8_t* const*>(g_base + kDeviceData);
-    const uint8_t* slot = dev ? dev + kRtStateObjects + size_t(id - 1) * kRtStateObjectStride : nullptr;
-    ID3D12StateObjectProperties* props = nullptr;
-    if (slot) std::memcpy(&props, slot + kRtEntryProps, sizeof props);
-    const void* ident = props ? identifier(slot, props, v) : nullptr;
-    if (ident) {
-      t_ran = true;
-      if (v.swapped.fetch_add(1, std::memory_order_relaxed) == 0)
-        g_sdk->logger->InfoF(g_handle, "rt variant: %s - first dispatch RUNS the variant (state object %u, group %u)",
-                             v.label, id, group);
-      return ident;
-    }
-    v.missing.fetch_add(1, std::memory_order_relaxed);
-    if (!v.said_missing.exchange(true))
-      g_sdk->logger->WarnF(g_handle, "rt variant: %s - the state object (%u) has NO such export - the engine's raygen "
-                           "ran (logged once, counted in missing)", v.label, id);
-  }
-  prof::Pause engine;
-  return g_orig_gsgi(id, group);
+  return nullptr;
 }
 
 // LSS (2026-11-01): a ray-tracing pipeline intersects linear swept spheres only when created with NvAPI's
@@ -2393,11 +2336,11 @@ void attach_rays(bool census, bool timing) {
   if (g_marks_on) ::crash_log::set_extra_dump(&mark_dump);
   if (g_marks_on) attach_as();
   else if (probe) attach_tlas_probe();
-  if (g_rays_attached && variants)
-    g_gsgi_attached = true;  // hooked via ID3D12StateObjectProperties::GetShaderIdentifier in d_create
+  g_raygen_variants = g_rays_attached && variants;
   g_sdk->logger->InfoF(g_handle, "rt swap: DispatchRays %s - census rows %s, raygen variants %s (%u)",
                        g_rays_attached ? "HOOKED" : "NOT hooked", g_rays_census ? "on" : "off",
-                       g_gsgi_attached ? "ON" : (variants ? "NOT attached" : "none"), g_nvar.load());
+                       g_raygen_variants ? "armed on first matching dispatch" : (variants ? "NOT attached" : "none"),
+                       g_nvar.load());
 }
 
 bool attach_nv_census() {
@@ -2408,11 +2351,15 @@ bool attach_nv_census() {
 }
 
 void detach_rays() {
-  if (g_gsgi_attached) g_gsgi_attached = false;
+  g_raygen_variants = false;
   if (g_rays_attached) detach_hook(kDispatchRays);
+  if (g_shader_id_target) {
+    g_sdk->hooking->Detach(g_handle, g_shader_id_target);
+    g_shader_id_target = nullptr;
+  }
   if (g_marks_on) ::crash_log::set_extra_dump(nullptr);
   detach_as();
-  g_gsgi_attached = g_rays_attached = g_rays_census = g_marks_on = false;
+  g_rays_attached = g_rays_census = g_marks_on = false;
 }
 
 rg_handle add(const char* name, const uint8_t* hash16, rg_blob lib, int32_t priority) {

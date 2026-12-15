@@ -73,6 +73,7 @@ SRWLOCK g_lock = SRWLOCK_INIT;
 std::mutex g_attach_mutex;
 bool g_settled = false;            // BaseInitialization passed: a hook wanted from now on attaches at once
 bool g_fn_attached[kFns] = {};
+bool g_cb12_map_attached = false;
 bool g_no_hooks = false;
 RED4ext::v1::PluginHandle g_handle = nullptr;
 const RED4ext::v1::Sdk* g_sdk = nullptr;
@@ -169,10 +170,15 @@ void arm_locked(uint32_t id) {
     bool ok = false;
     if (e.fn == kFnCb12) {
       g_cb12_map_ret = base + kCb12MapRet;
-      ok = g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + kMapBuffer), reinterpret_cast<void*>(&d_map),
-                                  reinterpret_cast<void**>(&g_map)) &&
+      auto* map = reinterpret_cast<void*>(base + kMapBuffer);
+      if (!g_cb12_map_attached)
+        g_cb12_map_attached = g_sdk->hooking->Attach(g_handle, map, reinterpret_cast<void*>(&d_map),
+                                                    reinterpret_cast<void**>(&g_map));
+      ok = g_cb12_map_attached &&
            g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + kUnmapBuffer),
-                                  reinterpret_cast<void*>(&d_unmap), reinterpret_cast<void**>(&g_unmap));
+                                 reinterpret_cast<void*>(&d_unmap), reinterpret_cast<void**>(&g_unmap));
+      if (!ok && g_cb12_map_attached && g_sdk->hooking->Detach(g_handle, map))
+        g_cb12_map_attached = false;
     } else {
       ok = g_sdk->hooking->Attach(g_handle, reinterpret_cast<void*>(base + target),
                                   reinterpret_cast<void*>(&d_raw_cs), reinterpret_cast<void**>(&g_raw_cs));
@@ -221,10 +227,9 @@ void attach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
 void detach(RED4ext::v1::PluginHandle handle, const RED4ext::v1::Sdk* sdk) {
   std::lock_guard<std::mutex> lock(g_attach_mutex);
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-  if (g_fn_attached[kFnCb12]) {
-    if (g_unmap) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kUnmapBuffer));
-    if (g_map) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kMapBuffer));
-  }
+  if (g_fn_attached[kFnCb12]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kUnmapBuffer));
+  if (g_cb12_map_attached)
+    g_cb12_map_attached = !sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kMapBuffer));
   if (g_fn_attached[kFnRawCS]) sdk->hooking->Detach(handle, reinterpret_cast<void*>(base + kRawCS));
   g_fn_attached[kFnCb12] = g_fn_attached[kFnRawCS] = false;
   for (Block& b : g_blocks) b.ret = 0;

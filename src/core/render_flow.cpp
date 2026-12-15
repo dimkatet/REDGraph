@@ -518,7 +518,7 @@ void want_requests() {
   g_want_req.store(true);
   g_want.store(true);
 }
-bool requests_attached() { return g_req_attached; }
+bool requests_attached() { return g_declare_req_attached && g_req_attached; }
 void record_into(FlowRecord* r) { t_rec = r; }
 
 namespace {

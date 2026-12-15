@@ -431,7 +431,8 @@ void wrap_execute(const uint8_t* self, const uint8_t* ctx, void* builder) {
   }
   const bool declare = any && !p->shared;
   if (declare) wrap_declare(nw, vi, ctx, true);
-  if (rm && (p->shared || reinterpret_cast<JobUsage_t>(vt[kNodeVtJobBuilderUsage])(self))) {
+  if (rm && (p->shared || !render_flow::requests_attached() ||
+             reinterpret_cast<JobUsage_t>(vt[kNodeVtJobBuilderUsage])(self))) {
     rm->refused.fetch_add(1, std::memory_order_relaxed);
     rm = nullptr;
   }

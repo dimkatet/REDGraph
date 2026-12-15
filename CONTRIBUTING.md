@@ -8,7 +8,7 @@ Start with [`docs/internals.md`](docs/internals.md) - every mechanism, hook and 
   (edited or not), no game shader sources. What needs game bytecode builds it from the user's own install at build
   time (see `scripts/make_selftest_blobs.py`). Facts about the game - addresses, struct offsets, node names, shader
   hashes - are fine.
-* **The game version is 2.31.** Addresses are hard-coded RVAs in `src/core/engine_231.hpp`, each hook guarded by a
+* **The game version is 2.51.** Addresses are hard-coded RVAs in `src/core/engine_rva.hpp`, each engine hook guarded by a
   call-site check. No signature scanning.
 * **The API is append-only.** `include/rg_host.h` is an ABI: never reorder, remove or change a field or a function
   pointer; append, and document the new entry where it is declared. Bump `RG_HOST_API_VERSION` only for what an older
