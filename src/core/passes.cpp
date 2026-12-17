@@ -338,14 +338,14 @@ void on_draw(const rg_draw_info& info) {
 // draw's: not reported).
 using DrawIndexed_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using DrawPrimitive_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t);
-using DrawNoBuffers_t = void (*)(uint32_t, uint32_t, uint32_t);
+using DrawFullscreen_t = void (*)(void*, uint32_t);
 using DrawIndirect_t = void (*)(uint32_t, uint32_t);
 using DrawSystem7_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 using DrawSystem9_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                uint64_t);
 DrawIndexed_t g_orig_draw_indexed = nullptr;
 DrawPrimitive_t g_orig_draw_primitive = nullptr;
-DrawNoBuffers_t g_orig_draw_nobuffers = nullptr;
+DrawFullscreen_t g_orig_draw_fullscreen = nullptr;
 DrawIndirect_t g_orig_draw_indexed_indirect = nullptr, g_orig_draw_indirect_nb = nullptr,
                g_orig_draw_indexed_indirect_nb = nullptr;
 DrawSystem7_t g_orig_draw_system = nullptr;
@@ -369,13 +369,13 @@ void d_draw_primitive(uint32_t type, uint32_t a2, uint32_t count, uint32_t a4) {
   }
   if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, count, 1, 0, 0, 0});
 }
-void d_draw_nobuffers(uint32_t type, uint32_t count, uint32_t cu) {
+void d_draw_fullscreen(void* shader_manager, uint32_t shader_set_id) {
   prof::Scope prof_scope(prof::kDraw);
   {
     prof::Pause engine;
-    g_orig_draw_nobuffers(type, count, cu);
+    g_orig_draw_fullscreen(shader_manager, shader_set_id);
   }
-  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, count, 1, 0, 0, 0});
+  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, 3, 1, 0, 0, 0});
 }
 template <DrawIndirect_t* Orig, uint32_t Kind>
 void d_draw_indirect(uint32_t type, uint32_t a2) {
@@ -420,8 +420,8 @@ DrawHook g_draw_hooks[] = {
      reinterpret_cast<void**>(&g_orig_draw_indexed), "GpuApi::DrawIndexedPrimitive", false},
     {kDrawPrimitive, kDrawPrimitiveRet, reinterpret_cast<void*>(&d_draw_primitive),
      reinterpret_cast<void**>(&g_orig_draw_primitive), "GpuApi::DrawPrimitive", false},
-    {kDrawPrimitiveNoBuffers, kDrawPrimitiveNoBuffersRet, reinterpret_cast<void*>(&d_draw_nobuffers),
-     reinterpret_cast<void**>(&g_orig_draw_nobuffers), "GpuApi::DrawPrimitiveNoBuffers", false},
+    {kDrawFullscreenTriangle, kDrawFullscreenTriangleRet, reinterpret_cast<void*>(&d_draw_fullscreen),
+     reinterpret_cast<void**>(&g_orig_draw_fullscreen), "full-screen triangle helper", false},
     {kDrawIndexedIndirect, kDrawIndexedIndirectRet,
      reinterpret_cast<void*>(&d_draw_indirect<&g_orig_draw_indexed_indirect, RG_DRAW_INDEXED_INDIRECT>),
      reinterpret_cast<void**>(&g_orig_draw_indexed_indirect), "GpuApi::DrawIndexedPrimitiveIndirect", false},
@@ -582,9 +582,9 @@ bool attach() {
     const uint32_t all = sizeof(g_draw_hooks) / sizeof(g_draw_hooks[0]);
     if (ok == all)
       g_sdk->logger->InfoF(g_handle, "pso swap: draw subscriptions / companion draws / passes after a draw ATTACHED "
-                           "(%u GpuApi draw entries)", ok);
+                           "(%u draw hooks)", ok);
     else
-      g_sdk->logger->WarnF(g_handle, "pso swap: draw hooks - only %u of %u GpuApi draw entries attached: draws through "
+      g_sdk->logger->WarnF(g_handle, "pso swap: draw hooks - only %u of %u hooks attached: draws through "
                            "the others are NOT reported", ok, all);
   }
   return g_attached;

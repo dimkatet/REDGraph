@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.5
+
+- Restored pixel shader draw callbacks for the rain mask and other passes that use the shared full-screen triangle
+  helper in Cyberpunk 2077 2.51.
+
 ## 0.7.4
 
 - Ported REDGraph to Cyberpunk 2077 2.51. Requires RED4ext 1.32.0 and builds with RED4ext SDK 1.1.0.

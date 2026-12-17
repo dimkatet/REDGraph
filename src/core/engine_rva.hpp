@@ -90,7 +90,7 @@ constexpr uintptr_t kGetCommandListContext = 0x337230;   // inlined in 2.51; use
 // once - so "which PSO drew" is ctx+0x3d0, not the last bind.
 //   DrawIndexedPrimitive(type, base_vertex, start_index, index_count, instances, start_instance) -> DrawIndexedInstanced
 //   DrawPrimitive(type, ?, count, ?) -> DrawInstanced(count, 1, 0, 0)       (its 3rd arg; SetupForDraw gets type 3)
-//   DrawPrimitiveNoBuffers(type, count, cu) -> DrawInstanced(count, 1, 0, 0) (DrawTriangleNoBuffers tail-jumps here)
+//   Full-screen helper (2.51): binds the shader set, then SetupForDraw(ctx, 2) and DrawInstanced(3, 1, 0, 0)
 //   Draw[Indexed]Primitive[Indirect][NoBuffers](type, ?) -> ExecuteIndirect(device data + kCmdSig*, 1,
 //     GetD3DBuffer(ctx + kCtxIndirectArgs), [ctx + kCtxIndirectOffset], NULL, 0)
 //   DrawSystemPrimitive / DrawSystemIndexedPrimitive_Impl - vertices uploaded for the draw, then DrawInstanced /
@@ -99,8 +99,8 @@ constexpr uintptr_t kDrawIndexedPrimitive = 0x38fd240;
 constexpr uintptr_t kDrawIndexedPrimitiveRet = 0x34ec0e2;  // CRenderGeometryBatcher::DrawMeshInstances -> it
 constexpr uintptr_t kDrawPrimitive = 0xc65334;
 constexpr uintptr_t kDrawPrimitiveRet = 0x3338ac;  // DrawSingle -> it
-constexpr uintptr_t kDrawPrimitiveNoBuffers = 0x3e8a2c;
-constexpr uintptr_t kDrawPrimitiveNoBuffersRet = 0x3e89a0;  // CMipmapGenerator::GenerateMipmaps_PS -> it
+constexpr uintptr_t kDrawFullscreenTriangle = 0x34e5f00;  // (shader manager, shader set ID)
+constexpr uintptr_t kDrawFullscreenTriangleRet = 0x358e769;  // CRenderNode_ScreenSpaceRain::Execute -> it (mask)
 constexpr uintptr_t kDrawIndexedIndirect = 0x342aa8;  // DrawIndexedPrimitiveIndirect
 constexpr uintptr_t kDrawIndexedIndirectRet = 0x342433;  // CRenderTerrainCellCollector::RenderAutoSpawnMeshes -> it
 constexpr uintptr_t kDrawIndirectNoBuffers = 0x38fd2e0;  // DrawPrimitiveIndirectNoBuffers
