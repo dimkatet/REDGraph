@@ -5,8 +5,9 @@
 //   61f178d4, the scene depth - a TEXTURE: flow_texture answers, flow_buffer and flow_buffer_transition NULL / 0.
 // Then the list is put in COPY_SOURCE through flow_buffer_transition and its first 256 bytes are copied to a readback
 // ring. A slot is read and reused only after the host's direct-queue fence has passed its recording frame.
-// An entry is (next << 12) | light, so every `next` must be an index inside that copy's source buffer.
-// PASS needs both kinds, a completed readback with data, and no errors. The first error is logged immediately.
+// The 2.51 m_clusteredInitCull and m_clusteredBinPack shaders allocate list entries at atomicAdd(counter, 1) + 1.
+// Their consumers terminate on index 0 and never decode word 0. Each other entry's upper 20 bits carry its next index.
+// Out-of-range entries log their source run and raw value. PASS still requires a readback with data and no errors.
 // Nothing on screen.
 
 #include <d3d12.h>
@@ -19,7 +20,8 @@
 namespace selftest::flow_buffer_test {
 namespace {
 
-constexpr uint32_t kRing = 4, kCopyBytes = 256;
+constexpr uint32_t kRing = 4, kCopyBytes = 256, kSummaryInterval = 300;
+constexpr uint32_t kFirstListEntry = 1, kLightIndexMask = 0x7ff;
 
 const rg_host* g_host = nullptr;
 rg_handle g_list = 0, g_depth = 0;
@@ -27,12 +29,14 @@ ID3D12Resource* g_rb = nullptr;
 struct ReadbackSlot {
   uint64_t fence = 0;  // 0 = free
   uint64_t bytes = 0;
+  uint32_t run = 0, view = 0, id = 0;
 };
 ReadbackSlot g_slots[kRing];
 // The wrap runs on one recording thread at a time.
 uint32_t g_runs = 0;
 uint64_t g_buffer_ok = 0, g_texture_ok = 0, g_wrong_kind = 0, g_miss = 0;
-uint64_t g_read = 0, g_set = 0, g_outside = 0, g_transition_failed = 0, g_readback_failed = 0, g_busy = 0;
+uint64_t g_read = 0, g_set = 0, g_reserved_all_ones = 0, g_outside = 0;
+uint64_t g_transition_failed = 0, g_readback_failed = 0, g_busy = 0;
 
 bool failed() {
   return g_wrong_kind || g_miss || g_outside || g_transition_failed || g_readback_failed;
@@ -95,9 +99,24 @@ uint32_t on_lights(void*, const rg_node_info* info) {
         } else {
           ++g_read;
           const auto* data = static_cast<const uint32_t*>(map) + range.Begin / sizeof(uint32_t);
-          for (uint32_t j = 0; j < kCopyBytes / sizeof(uint32_t); ++j) {
-            if (data[j]) ++g_set;
-            if (uint64_t(data[j] >> 12) * sizeof(uint32_t) >= slot.bytes) ++g_outside;
+          const uint64_t entries = slot.bytes / sizeof(uint32_t);
+          if (data[0] == UINT32_MAX) ++g_reserved_all_ones;
+          for (uint32_t j = kFirstListEntry; j < kCopyBytes / sizeof(uint32_t); ++j) {
+            const uint32_t raw = data[j];
+            if (raw) ++g_set;
+            const uint32_t next = raw >> 12;
+            if (next < entries) continue;
+            ++g_outside;
+            if (g_outside <= 32 || (g_outside & (g_outside - 1)) == 0) {
+              char line[256];
+              std::snprintf(line, sizeof line,
+                            "flow buffer test: out-of-range next #%llu | source run %u frame %llu view %u buffer %u "
+                            "entry %u raw 0x%08x next %u light %u, valid next < %llu | read at run %u",
+                            static_cast<unsigned long long>(g_outside), slot.run,
+                            static_cast<unsigned long long>(slot.fence - 1), slot.view, slot.id, j, raw, next,
+                            raw & kLightIndexMask, static_cast<unsigned long long>(entries), run);
+              g_host->log(RG_LOG_ERROR, line);
+            }
           }
           const D3D12_RANGE no_writes{0, 0};
           g_rb->Unmap(0, &no_writes);
@@ -114,25 +133,26 @@ uint32_t on_lights(void*, const rg_node_info* info) {
         } else {
           cl->CopyBufferRegion(g_rb, slot * kCopyBytes, list, offset, kCopyBytes);
           // The host signals before recording each graph. Wait for a later frame's signal on the direct queue.
-          g_slots[slot] = {stats.frame + 1, bytes - offset};
+          g_slots[slot] = {stats.frame + 1, bytes - offset, run, info->view, id};
         }
       }
     }
   }
 
   const bool bad = failed();
-  if (run != 1 && run != 60 && run % 1800 && (was_bad || !bad)) return 0;
+  if (run != 1 && run != 60 && run % kSummaryInterval && (was_bad || !bad)) return 0;
   const bool pass = !bad && g_buffer_ok && g_texture_ok && g_read && g_set;
   char line[512];
   std::snprintf(line, sizeof line,
                 "flow buffer test #%u: f88cec00 as a buffer ok %llu (id %u, %llu B, data at +%llu), 61f178d4 as a texture "
                 "ok %llu, wrong kind %llu, miss %llu | readbacks %llu: entries set %llu, outside the buffer %llu, "
-                "ring busy %llu, transition failures %llu, readback failures %llu -> %s",
+                "reserved ffffffff %llu, ring busy %llu, transition failures %llu, readback failures %llu -> %s",
                 run, static_cast<unsigned long long>(g_buffer_ok), id, static_cast<unsigned long long>(bytes),
                 static_cast<unsigned long long>(offset), static_cast<unsigned long long>(g_texture_ok),
                 static_cast<unsigned long long>(g_wrong_kind), static_cast<unsigned long long>(g_miss),
                 static_cast<unsigned long long>(g_read), static_cast<unsigned long long>(g_set),
-                static_cast<unsigned long long>(g_outside), static_cast<unsigned long long>(g_busy),
+                static_cast<unsigned long long>(g_outside), static_cast<unsigned long long>(g_reserved_all_ones),
+                static_cast<unsigned long long>(g_busy),
                 static_cast<unsigned long long>(g_transition_failed), static_cast<unsigned long long>(g_readback_failed),
                 bad ? "FAIL" : pass ? "PASS" : "WAIT");
   g_host->log(bad ? RG_LOG_ERROR : RG_LOG_INFO, line);

@@ -10,7 +10,7 @@
 #include <mutex>
 #include <string>
 
-#include "engine_231.hpp"
+#include "engine_rva.hpp"
 #include "internal.hpp"
 
 namespace core::bvh_probe {
@@ -60,7 +60,7 @@ uint32_t g_nrays = 0, g_rays_total = 0;
 constexpr uint64_t kFirstFrames = 8, kHeartbeat = 300;
 uint64_t g_last_hash = 0;
 
-uint32_t render_frame() { return *reinterpret_cast<const volatile uint32_t*>(g_base + e231::kRenderFrame); }
+uint32_t render_frame() { return *reinterpret_cast<const volatile uint32_t*>(g_base + rva::kRenderFrame); }
 
 uint64_t mix(uint64_t h, uint64_t v) {
   h ^= v;

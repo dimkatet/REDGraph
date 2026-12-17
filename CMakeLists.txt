@@ -1,13 +1,13 @@
-# REDGraph - a render host for Cyberpunk 2077 (2.31): REDGraph.dll -> <game>/red4ext/plugins/REDGraph/, its CET window
+# REDGraph - a render host for Cyberpunk 2077 (2.51): REDGraph.dll -> <game>/red4ext/plugins/REDGraph/, its CET window
 # cet/REDGraph/ -> <game>/bin/x64/plugins/cyber_engine_tweaks/mods/REDGraph/. Clients are other RED4ext plugins that
 # see only include/rg_host.h (target REDGraph::api).
 #
 #   cmake -B build -A x64 [-DRG_RED4EXT_SDK_DIR=<RED4ext.SDK checkout>] [-DRG_GAME_DIR=... -DRG_DXC_DIR=...]
 #   cmake --build build --config Release
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 # The release version (the DLL's RED4ext version, the log, the SDK package). The API version is RG_HOST_API_VERSION in
 # include/rg_host.h and changes only with the ABI.
-project(REDGraph VERSION 0.7.3 LANGUAGES CXX)
+project(REDGraph VERSION 0.7.5 LANGUAGES CXX)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Cyberpunk 2077 is 64-bit only; configure with a 64-bit generator (-A x64)")
@@ -41,7 +41,7 @@ elseif(RG_RED4EXT_SDK_DIR)
 else()
   include(FetchContent)
   FetchContent_Declare(red4ext_sdk GIT_REPOSITORY https://github.com/WopsS/RED4ext.SDK.git
-                       GIT_TAG 0f5eba42a4cf3a1161ad3de0b4ed6f1901ec169e)  # keep in sync with sdk/examples/
+                       GIT_TAG 73092eaace95f65a5859eaadef1da5bc4682f23e)  # SDK 1.1.0; keep in sync with sdk/examples/
   FetchContent_MakeAvailable(red4ext_sdk)
 endif()
 
@@ -83,7 +83,7 @@ add_library(redgraph SHARED
   src/core/internal.hpp
   src/core/limits.hpp
   src/core/limits.cpp
-  src/core/engine_231.hpp
+  src/core/engine_rva.hpp
   src/core/dxbc.hpp
   src/core/pso_patch.cpp
   src/core/bindings.cpp

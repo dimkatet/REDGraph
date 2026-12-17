@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.7.5
+
+- Restored pixel shader draw callbacks for the rain mask and other passes that use the shared full-screen triangle
+  helper in Cyberpunk 2077 2.51.
+
+## 0.7.4
+
+- Ported REDGraph to Cyberpunk 2077 2.51. Requires RED4ext 1.32.0 and builds with RED4ext SDK 1.1.0.
+- On 2.51, draw monitoring covers four of the eight GpuApi draw entry points. The DRED destroy and handle lookup
+  markers for acceleration structures are unavailable.
 
 - For mod developers: `flow_buffer(flow, &id, &bytes)` and `flow_buffer_transition(flow, state)` - an engine RenderFlow
   BUFFER by name (`flow_register`), as `flow_texture` / `flow_transition` are for textures: the clustered lights' lists, for

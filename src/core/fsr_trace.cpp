@@ -9,7 +9,7 @@
 #include <cstring>
 #include <mutex>
 
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/internal.hpp"
 
 #include <RED4ext/CName.hpp>
@@ -17,7 +17,7 @@
 namespace core::fsr_trace {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 constexpr uintptr_t kApplyDlssVtable = 0x3219980;
 constexpr uintptr_t kApplyTxaaVtable = 0x36d0d30;
@@ -67,7 +67,7 @@ void capture(Event& e, ID3D12GraphicsCommandList* list, const void* node) {
   // Sample raw engine fields for diagnosis. They are the engine's cache, not D3D12 binding queries.
   __try {
     e.frame = *reinterpret_cast<const volatile uint32_t*>(g_base + kRenderFrame);
-    e.ctx = reinterpret_cast<const void* (*)()>(g_base + kGetCommandListContext)();
+    e.ctx = get_ctx();
     if (reinterpret_cast<uintptr_t>(e.ctx) >= 0x100000000ull) {
       e.ctx_list = read_pointer(e.ctx, kCtxCmdList);
       e.frame_res = read_pointer(e.ctx, kCtxFrameRes);

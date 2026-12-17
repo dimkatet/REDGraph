@@ -15,7 +15,7 @@
 // A request whose context (or, for a companion, bound PSO) changed before the engine's Dispatch returned is dropped; a
 // companion with leases (bindings) is accepted only when its descriptors are in the table the engine's dispatch uses.
 //
-// The GRAPHICS wing (2026-10-10, engine_231.hpp "The graphics wing"): post-hooks on the eight GpuApi draw entries,
+// The GRAPHICS wing (2026-10-10, engine_rva.hpp "The graphics wing"): post-hooks on the eight GpuApi draw entries,
 // attached only if a client registered a draw subscription. A draw is ours when the bind funnel's last graphics bind
 // on this thread carried a subscribed shader and that PSO is still the one on the list (pso::draw_bound) - one
 // thread-local load for every other draw. From inside the subscriptions: companion draws (the same draw again with
@@ -28,7 +28,7 @@
 #include <cstring>
 
 #include "core/clients.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/gpu_timing.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
@@ -36,11 +36,11 @@
 namespace core::passes {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
-using DispatchCompute_t = void (*)(uint32_t x, uint32_t y, uint32_t z, uint32_t cu);
-using DispatchIndirect_t = void (*)();
-using GetD3DBuffer_t = ID3D12Resource* (*)(const uint32_t* buffer_ref);
+using DispatchCompute_t = void (*)(void* self, uint32_t x, uint32_t y, uint32_t z);
+using DispatchIndirect_t = void (*)(void* self);
+using GetD3DBuffer_t = ID3D12Resource* (*)(const void* buffer_ref);
 using GetCtx_t = uint8_t* (*)();
 using RestoreState_t = void (*)(ID3D12GraphicsCommandList* cl);
 DispatchCompute_t g_orig_dispatch = nullptr;
@@ -169,22 +169,27 @@ void after_engine_dispatch(const rg_dispatch_info& info) {
   if (t_after.set) run_after(ctx);  // after the companion: a pass may read what it wrote
 }
 
-void d_dispatch(uint32_t x, uint32_t y, uint32_t z, uint32_t cu) {
+constexpr uintptr_t kCrscDispatch = 0x35b05d0;
+constexpr uintptr_t kCrscDispatchIndirect = 0x35b0660;
+constexpr uint8_t kCrscDispatchHead[] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57};
+constexpr uint8_t kCrscDispatchIndirectHead[] = {0x48, 0x83, 0xec, 0x48, 0x8b, 0x41, 0x20, 0xff, 0xc8};
+
+void d_dispatch(void* self, uint32_t x, uint32_t y, uint32_t z) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_dispatch(x, y, z, cu);
+    g_orig_dispatch(self, x, y, z);
   }
   after_engine_dispatch({x, y, z, 0});
 }
 
-void d_dispatch_indirect() {
+void d_dispatch_indirect(void* self) {
   prof::Scope prof_scope(prof::kDispatch);
   before_engine_dispatch();
   {
     prof::Pause engine;
-    g_orig_indirect();
+    g_orig_indirect(self);
   }
   after_engine_dispatch({0, 0, 0, RG_DISPATCH_INDIRECT});
 }
@@ -333,14 +338,14 @@ void on_draw(const rg_draw_info& info) {
 // draw's: not reported).
 using DrawIndexed_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 using DrawPrimitive_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t);
-using DrawNoBuffers_t = void (*)(uint32_t, uint32_t, uint32_t);
+using DrawFullscreen_t = void (*)(void*, uint32_t);
 using DrawIndirect_t = void (*)(uint32_t, uint32_t);
 using DrawSystem7_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 using DrawSystem9_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                uint64_t);
 DrawIndexed_t g_orig_draw_indexed = nullptr;
 DrawPrimitive_t g_orig_draw_primitive = nullptr;
-DrawNoBuffers_t g_orig_draw_nobuffers = nullptr;
+DrawFullscreen_t g_orig_draw_fullscreen = nullptr;
 DrawIndirect_t g_orig_draw_indexed_indirect = nullptr, g_orig_draw_indirect_nb = nullptr,
                g_orig_draw_indexed_indirect_nb = nullptr;
 DrawSystem7_t g_orig_draw_system = nullptr;
@@ -364,13 +369,13 @@ void d_draw_primitive(uint32_t type, uint32_t a2, uint32_t count, uint32_t a4) {
   }
   if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, count, 1, 0, 0, 0});
 }
-void d_draw_nobuffers(uint32_t type, uint32_t count, uint32_t cu) {
+void d_draw_fullscreen(void* shader_manager, uint32_t shader_set_id) {
   prof::Scope prof_scope(prof::kDraw);
   {
     prof::Pause engine;
-    g_orig_draw_nobuffers(type, count, cu);
+    g_orig_draw_fullscreen(shader_manager, shader_set_id);
   }
-  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, count, 1, 0, 0, 0});
+  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, 3, 1, 0, 0, 0});
 }
 template <DrawIndirect_t* Orig, uint32_t Kind>
 void d_draw_indirect(uint32_t type, uint32_t a2) {
@@ -415,8 +420,8 @@ DrawHook g_draw_hooks[] = {
      reinterpret_cast<void**>(&g_orig_draw_indexed), "GpuApi::DrawIndexedPrimitive", false},
     {kDrawPrimitive, kDrawPrimitiveRet, reinterpret_cast<void*>(&d_draw_primitive),
      reinterpret_cast<void**>(&g_orig_draw_primitive), "GpuApi::DrawPrimitive", false},
-    {kDrawPrimitiveNoBuffers, kDrawPrimitiveNoBuffersRet, reinterpret_cast<void*>(&d_draw_nobuffers),
-     reinterpret_cast<void**>(&g_orig_draw_nobuffers), "GpuApi::DrawPrimitiveNoBuffers", false},
+    {kDrawFullscreenTriangle, kDrawFullscreenTriangleRet, reinterpret_cast<void*>(&d_draw_fullscreen),
+     reinterpret_cast<void**>(&g_orig_draw_fullscreen), "full-screen triangle helper", false},
     {kDrawIndexedIndirect, kDrawIndexedIndirectRet,
      reinterpret_cast<void*>(&d_draw_indirect<&g_orig_draw_indexed_indirect, RG_DRAW_INDEXED_INDIRECT>),
      reinterpret_cast<void**>(&g_orig_draw_indexed_indirect), "GpuApi::DrawIndexedPrimitiveIndirect", false},
@@ -556,28 +561,30 @@ bool needed(bool companions) {
 }
 
 bool attach() {
-  g_get_ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext);
+  g_get_ctx = &get_ctx;
   g_restore = reinterpret_cast<RestoreState_t>(g_base + kRestoreState);
-  g_attached = attach_hook(kDispatchCompute, kRenderShaderComputeRet, reinterpret_cast<void*>(&d_dispatch),
-                           reinterpret_cast<void**>(&g_orig_dispatch), "GpuApi::DispatchCompute");
+  g_attached = attach_hook_head(kCrscDispatch, kCrscDispatchHead, sizeof kCrscDispatchHead,
+                                reinterpret_cast<void*>(&d_dispatch),
+                                reinterpret_cast<void**>(&g_orig_dispatch), "CRenderShaderCompute::Dispatch");
   if (g_attached)
-    g_indirect_attached = attach_hook(kDispatchIndirectCompute, kRenderShaderComputeIndirectRet,
-                                      reinterpret_cast<void*>(&d_dispatch_indirect),
-                                      reinterpret_cast<void**>(&g_orig_indirect), "GpuApi::DispatchIndirectCompute");
+    g_indirect_attached = attach_hook_head(kCrscDispatchIndirect, kCrscDispatchIndirectHead,
+                                           sizeof kCrscDispatchIndirectHead,
+                                           reinterpret_cast<void*>(&d_dispatch_indirect),
+                                           reinterpret_cast<void**>(&g_orig_indirect), "CRenderShaderCompute::DispatchIndirect");
   g_sdk->logger->InfoF(g_handle, "pso swap: companions / after-dispatch passes / subscriptions %s%s",
-                       g_attached ? "ATTACHED (DispatchCompute post-hook)" : "NOT attached",
-                       !g_attached ? "" : g_indirect_attached ? " + DispatchIndirectCompute post-hook"
+                       g_attached ? "ATTACHED (CRenderShaderCompute::Dispatch post-hook)" : "NOT attached",
+                       !g_attached ? "" : g_indirect_attached ? " + DispatchIndirect post-hook"
                                                               : " - indirect dispatches NOT seen");
   if (has_draw_subs() || readback::on()) {
-    g_get_d3d_buffer = reinterpret_cast<GetD3DBuffer_t>(g_base + kGetD3DBuffer);
+    g_get_d3d_buffer = &get_d3d_buffer;
     uint32_t ok = 0;
     for (DrawHook& k : g_draw_hooks) ok += (k.attached = attach_hook(k.rva, k.ret, k.detour, k.orig, k.name)) ? 1u : 0u;
     const uint32_t all = sizeof(g_draw_hooks) / sizeof(g_draw_hooks[0]);
     if (ok == all)
       g_sdk->logger->InfoF(g_handle, "pso swap: draw subscriptions / companion draws / passes after a draw ATTACHED "
-                           "(%u GpuApi draw entries)", ok);
+                           "(%u draw hooks)", ok);
     else
-      g_sdk->logger->WarnF(g_handle, "pso swap: draw hooks - only %u of %u GpuApi draw entries attached: draws through "
+      g_sdk->logger->WarnF(g_handle, "pso swap: draw hooks - only %u of %u hooks attached: draws through "
                            "the others are NOT reported", ok, all);
   }
   return g_attached;
@@ -586,8 +593,8 @@ bool attach() {
 void detach() {
   for (DrawHook& k : g_draw_hooks)
     if (k.attached) detach_hook(k.rva), k.attached = false;
-  if (g_indirect_attached) detach_hook(kDispatchIndirectCompute);
-  if (g_attached) detach_hook(kDispatchCompute);
+  if (g_indirect_attached) detach_hook(kCrscDispatchIndirect);
+  if (g_attached) detach_hook(kCrscDispatch);
   g_attached = g_indirect_attached = false;
 }
 

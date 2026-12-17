@@ -1,6 +1,6 @@
 # REDGraph SDK
 
-REDGraph is a RED4ext plugin for **Cyberpunk 2077 2.31** that opens the game's renderer to other plugins. With it, a
+REDGraph is a RED4ext plugin for **Cyberpunk 2077 2.51** that opens the game's renderer to other plugins. With it, a
 plugin can:
 
 * replace an engine shader with its own bytecode and switch between versions live;
@@ -24,7 +24,7 @@ This SDK contains:
 | `tools/rg_dxil.py` | disassemble / assemble + validate DXIL, the hash of a container, a blob as a C++ header |
 | `tools/space0_rebind.py` | move a shader's resource bindings to other registers (for leases) |
 | `tools/rt_raygen_variant.py` | build an RT library that carries a raygen variant (for `rt_variant`) |
-| `reference/nodes.md`, `reference/node_shaders.csv` | every render-graph node we have seen, with its shaders, RT libraries and render modes |
+| `reference/nodes.md`, `reference/node_shaders.csv` | render-graph node names, shaders, RT libraries and render modes recorded on Cyberpunk 2077 2.31 |
 
 The tools need Python 3.9+ (standard library only). `rg_dxil.py` also needs a
 [DirectX Shader Compiler release](https://github.com/microsoft/DirectXShaderCompiler/releases); point it at the
@@ -82,8 +82,7 @@ REDGraph you support.
 
 **Do not rely on RED4ext `Unload`.** A heavily modded game often crashes on exit, so `Unload` may never run.
 
-**The game version is 2.5** (REDGraph 0.4.2 on; 0.4.1 is the last for 2.31; 0.5.0 adds the A/B profile API entries). REDGraph uses fixed engine addresses of
-that build.
+**The game version is 2.51** with RED4ext 1.32.0. REDGraph uses fixed engine addresses for this game build.
 
 ## 3. What a client can do
 
@@ -329,7 +328,7 @@ The log has the same information in one line at startup: `registration CLOSED - 
 
 ## 10. Limits
 
-* Game **2.31** only.
+* Game **2.51** only.
 * An RT patch takes effect when the engine creates its state objects (startup, mode switches). A variant switches live;
   a whole-library swap (`rtlib_register` without variants) does not.
 * Leases are space0 registers of the engine's tables: the count is limited, and each depends on the stage.

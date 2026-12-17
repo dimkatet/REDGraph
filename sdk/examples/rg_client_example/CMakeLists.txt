@@ -3,7 +3,7 @@
 # RED4ext.SDK: -DRED4EXT_SDK_DIR=<checkout>, else the pinned commit is fetched from GitHub.
 # In the REDGraph repository the top-level CMakeLists.txt builds the same source (RG_BUILD_EXAMPLE); this file also
 # configures there (rg_host.h is found in the repository's include/).
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(rg_example_client LANGUAGES CXX)
 
 set(RED4EXT_SDK_DIR "" CACHE PATH "RED4ext.SDK checkout (empty = fetch)")
@@ -13,7 +13,7 @@ if(RED4EXT_SDK_DIR)
 else()
   include(FetchContent)
   FetchContent_Declare(red4ext_sdk GIT_REPOSITORY https://github.com/WopsS/RED4ext.SDK.git
-                       GIT_TAG 0f5eba42a4cf3a1161ad3de0b4ed6f1901ec169e)  # the commit REDGraph is built against
+                       GIT_TAG 73092eaace95f65a5859eaadef1da5bc4682f23e)  # SDK 1.1.0; keep in sync with REDGraph
   FetchContent_MakeAvailable(red4ext_sdk)
 endif()
 

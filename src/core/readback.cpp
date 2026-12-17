@@ -42,7 +42,7 @@
 #include <RED4ext/CName.hpp>
 
 #include "rg_dev.h"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/engine_blocks.hpp"
 #include "core/internal.hpp"
 
@@ -184,8 +184,8 @@ void fail(Req& r, const std::string& why) {
 
 ID3D12Device* device() {
   std::call_once(g_dev_once, [] {
-    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + e231::kDeviceData);
-    auto* engine_dev = data ? *reinterpret_cast<IUnknown* const*>(data + e231::kDeviceInData) : nullptr;
+    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
+    auto* engine_dev = data ? *reinterpret_cast<IUnknown* const*>(data + rva::kDeviceInData) : nullptr;
     if (engine_dev && SUCCEEDED(engine_dev->QueryInterface(IID_PPV_ARGS(&g_dev)))) g_dev->Release();  // the engine's
   });
   return g_dev;
@@ -462,8 +462,8 @@ std::string parse(Req& r) {
 
 void copy_at(Req& r, ID3D12Resource* res, uint32_t id) {
   ID3D12Device* dev = device();
-  const uint8_t* lctx = static_cast<const uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
-  auto* cl = lctx ? *reinterpret_cast<ID3D12GraphicsCommandList* const*>(lctx + e231::kCtxCmdList) : nullptr;
+  const uint8_t* lctx = get_ctx();
+  auto* cl = lctx ? *reinterpret_cast<ID3D12GraphicsCommandList* const*>(lctx + rva::kCtxCmdList) : nullptr;
   if (!dev || !cl) return fail(r, "no engine device / no command list bound at the node");
   const D3D12_RESOURCE_DESC d = res->GetDesc();
   if (d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) return fail(r, "the name resolves to a buffer (textures only)");
@@ -868,7 +868,7 @@ std::string so_control() {
 // One draw of request r: the SO companion on the engine's list right after the engine's draw, then the copy + marker.
 void capture_draw(Req& r, uint8_t* ctx, ID3D12PipelineState* engine, ID3D12PipelineState* bound,
                   const rg_draw_info& info) {
-  auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + e231::kCtxCmdList);
+  auto* cl = *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + rva::kCtxCmdList);
   const uint64_t frame = g_frame.load(std::memory_order_relaxed);
   if (!r.draws.empty() && frame != r.draws[0].frame) return void(++r.skipped_frame);  // one frame: the first draw's
   if (info.kind == RG_DRAW_INDIRECT || info.kind == RG_DRAW_INDEXED_INDIRECT || !info.count || !info.instances)
@@ -911,7 +911,7 @@ void capture_draw(Req& r, uint8_t* ctx, ID3D12PipelineState* engine, ID3D12Pipel
       ladder[k] = pso::dev_so_pso(engine, vs, &so, &t, k == 3, &rs);
       if (t) t->Release();
       if (!k) {
-        const auto* dd = *reinterpret_cast<const uint8_t* const*>(g_base + e231::kDeviceData);
+        const auto* dd = *reinterpret_cast<const uint8_t* const*>(g_base + rva::kDeviceData);
         const void* gfx = dd ? *reinterpret_cast<void* const*>(dd + 0x1410638) : nullptr;
         const void* cs = dd ? *reinterpret_cast<void* const*>(dd + 0x1410640) : nullptr;
         g_sdk->logger->WarnF(g_handle, "DEV readback #%d: the PSO's root signature %p; the engine's graphics one %p, "
@@ -928,7 +928,7 @@ void capture_draw(Req& r, uint8_t* ctx, ID3D12PipelineState* engine, ID3D12Pipel
                   "without ALLOW_STREAM_OUTPUT? an output Stream Output does not take?)", static_cast<unsigned long>(hr));
     return fail(r, why);
   }
-  std::memcpy(&d.topology, ctx + e231::kCtxTopology, 4);
+  std::memcpy(&d.topology, ctx + rva::kCtxTopology, 4);
   const uint64_t prims = d.topology == D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP ? 3 : 1;  // a strip is written as a list
   d.bytes = std::min<uint64_t>(kMaxSoBytes, uint64_t(info.count) * info.instances * prims * r.stride);
   d.so = buffer(D3D12_HEAP_TYPE_DEFAULT, kSoHeader + d.bytes, D3D12_RESOURCE_STATE_STREAM_OUT, &hr);  // zeroed: counter 0
@@ -1114,8 +1114,8 @@ void blas_copy(Req& r, ID3D12GraphicsCommandList* cl, const uint8_t* d, uint64_t
     call.geos.push_back(x);
   }
   if (call.geos.empty()) return;
-  auto* ctx = reinterpret_cast<uint8_t*>(reinterpret_cast<void* (*)()>(g_base + e231::kGetCommandListContext)());
-  if (!ctx || *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + e231::kCtxCmdList) != cl) {
+  auto* ctx = get_ctx();
+  if (!ctx || *reinterpret_cast<ID3D12GraphicsCommandList**>(ctx + rva::kCtxCmdList) != cl) {
     ++r.blas_refused;  // the build's list is not this thread's context: its state could not be restored
     if (!g_blas_ctx_logged.exchange(true))
       g_sdk->logger->WarnF(g_handle, "DEV readback #%d: a BLAS build on a list that is not the thread's context's - not "
@@ -1184,14 +1184,14 @@ void blas_copy(Req& r, ID3D12GraphicsCommandList* cl, const uint8_t* d, uint64_t
     g_sdk->logger->InfoF(g_handle, "DEV readback #%d: BLAS copy recorded on a list of type %u - the engine's state back "
                          "next", r.id, static_cast<unsigned>(type));
   if (type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-    reinterpret_cast<void (*)(ID3D12GraphicsCommandList*)>(g_base + e231::kRestoreState)(cl);
-    ctx[e231::kCtxGraphicsDirty] = 1;
+    reinterpret_cast<void (*)(ID3D12GraphicsCommandList*)>(g_base + rva::kRestoreState)(cl);
+    ctx[rva::kCtxGraphicsDirty] = 1;
   } else {  // a compute list: only the compute root signature (RestoreState would set a graphics one on it)
-    *reinterpret_cast<void**>(ctx + e231::kCtxComputeRootSig) = nullptr;
-    reinterpret_cast<void (*)(uint8_t*, bool)>(g_base + e231::kEnsureComputeRootSig)(ctx, false);
+    *reinterpret_cast<void**>(ctx + rva::kCtxComputeRootSig) = nullptr;
+    ensure_compute_root_sig(ctx, false);
   }
-  *reinterpret_cast<void**>(ctx + e231::kCtxPso) = nullptr;
-  ctx[e231::kCtxComputeDirty] = 1;
+  *reinterpret_cast<void**>(ctx + rva::kCtxPso) = nullptr;
+  ctx[rva::kCtxComputeDirty] = 1;
   call.frame = frame;
   call.dest = rd64v(d);
   call.flags = flags;
@@ -1391,7 +1391,7 @@ std::string pending_text(const Req& r) {
 // immediates, checked byte for byte first). At Load - InitDevice creates the root signatures later.
 void allow_stream_output() {
   uint32_t done = 0;
-  for (const e231::CodePatchSite& c : e231::kGfxRootSigFlags) {
+  for (const rva::CodePatchSite& c : rva::kGfxRootSigFlags) {
     auto* p = reinterpret_cast<uint8_t*>(g_base + c.rva);
     DWORD old = 0;
     if (std::memcmp(p, c.bytes, c.size) != 0 || !VirtualProtect(p + c.imm, 1, PAGE_EXECUTE_READWRITE, &old)) continue;
@@ -1451,7 +1451,7 @@ bool vs_wanted(const uint8_t* hash16) {
 }
 
 void at_draw(uint8_t* ctx, ID3D12PipelineState* engine, ID3D12PipelineState* bound, const rg_draw_info& info) {
-  if (*reinterpret_cast<ID3D12PipelineState* const*>(ctx + e231::kCtxPso) != bound) return;  // the list moved on
+  if (*reinterpret_cast<ID3D12PipelineState* const*>(ctx + rva::kCtxPso) != bound) return;  // the list moved on
   rg_blob evs{};
   uint8_t eh[16];
   if (!pso::dev_vs_of(engine, engine, &evs, eh)) return;  // the ENGINE's VS hash is what a request names

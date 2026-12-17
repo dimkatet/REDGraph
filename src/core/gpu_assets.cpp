@@ -28,13 +28,13 @@
 
 #include "core/gpu_assets.hpp"
 
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/internal.hpp"
 
 namespace core::gpu_assets {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 constexpr uint64_t kCopyBudget = 64ull << 20;  // bytes copied per frame (at least one buffer)
 constexpr uint32_t kAllocators = 3;            // command allocators in rotation, each reused once its frame passed

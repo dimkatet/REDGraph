@@ -27,13 +27,13 @@
 #include <unordered_map>
 #include <utility>
 
-#include "engine_231.hpp"
+#include "engine_rva.hpp"
 #include "internal.hpp"
 
 namespace core::blas_census {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 // What the clients registered (census_watch, at registration): VS -> draw joins, CS -> dispatch counts. The draw /
 // dispatch subscriptions are the host's own (passes), so they share its subscription tables with every client.
@@ -162,8 +162,7 @@ void STDMETHODCALLTYPE d_set_vb(void* cl, UINT start, UINT n, const D3D12_VERTEX
 void patch_vtable() {
   int expect = 0;
   if (!g_vt_state.compare_exchange_strong(expect, 1)) return;
-  using GetCtx_t = uint8_t* (*)();
-  uint8_t* ctx = reinterpret_cast<GetCtx_t>(g_base + kGetCommandListContext)();
+  uint8_t* ctx = get_ctx();
   void* cl = ctx ? *reinterpret_cast<void**>(ctx + kCtxCmdList) : nullptr;
   void** vt = cl ? *reinterpret_cast<void***>(cl) : nullptr;
   DWORD old = 0;

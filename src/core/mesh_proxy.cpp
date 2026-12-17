@@ -39,7 +39,7 @@
 
 #include "bvh_probe.hpp"
 #include "clients.hpp"
-#include "engine_231.hpp"
+#include "engine_rva.hpp"
 #include "internal.hpp"  // first of the RED4ext headers (RED4EXT_HEADER_ONLY)
 
 #include <RED4ext/RED4ext.hpp>
@@ -47,13 +47,12 @@
 namespace core::mesh_proxy {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
-// 2.5, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
-constexpr uintptr_t kMorphMeshVtable = 0x30b12a8;
-constexpr uintptr_t kMeshSetupRenderData = 0x623d8c;
-constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18,
-                                                0x48, 0x89, 0x7c, 0x24, 0x20};
+// 2.51, CRenderMorphTargetMesh::LoadFromDataBuffer constructs this vtable before calling SetupRenderData.
+constexpr uintptr_t kMorphMeshVtable = 0x49b35e8;
+constexpr uintptr_t kMeshSetupRenderData = 0x3547970;
+constexpr uint8_t kMeshSetupRenderDataHead[] = {0x48, 0x8b, 0xc4, 0x55, 0x48, 0x8d, 0x68, 0xb9, 0x48, 0x81, 0xec, 0x00};
 uint32_t g_stream_index_subs = 0;
 bool g_att_morph_indices = false;
 
@@ -563,7 +562,7 @@ uint32_t morph_buffer(uintptr_t proxy) {
 }
 
 uint8_t* recording_context() {
-  return reinterpret_cast<uint8_t* (*)()>(g_base + kGetCommandListContext)();
+  return get_ctx();
 }
 
 template <typename T>
@@ -641,7 +640,7 @@ void publish_stream(const MorphWrite& write, rg_handle handle, uint32_t subs) {
   if (!render_flow::engine_buffer_span(write.id, &resource, &offset, &bytes)) return;
 
   // Flush the producer's pending UAV barrier, then return the whole buffer to the state in the engine's tracker.
-  reinterpret_cast<void (*)(void*)>(g_base + kFlushPendingBarriers)(write.ctx);
+  flush_pending_barriers(write.ctx);
   D3D12_RESOURCE_BARRIER barrier{};
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
@@ -1210,9 +1209,7 @@ void attach() {
       g_att_morph_flush = attach_hook(kMorphFlushWeights, kMorphFlushWeightsRet, reinterpret_cast<void*>(&d_morph_flush),
                                        reinterpret_cast<void**>(&g_orig_morph_flush), "morph proxy FlushWeights");
     if (g_att_morph_flush && g_stream_subs &&
-        call_site_ok(g_base, kMorphAddBarrierRet, kMorphUavBarrier) &&
-        std::memcmp(reinterpret_cast<const void*>(g_base + kFlushPendingBarriers), kFlushPendingBarriersHead,
-                    sizeof kFlushPendingBarriersHead) == 0) {
+        call_site_ok(g_base, kMorphAddBarrierRet, kMorphUavBarrier)) {
       g_att_morph_barrier = attach_hook(kMorphUavBarrier, kMorphRestoreBarrierRet,
           reinterpret_cast<void*>(&d_morph_barrier), reinterpret_cast<void**>(&g_orig_morph_barrier),
           "morph vertex stream producer barriers");

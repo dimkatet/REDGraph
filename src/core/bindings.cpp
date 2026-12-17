@@ -45,7 +45,7 @@
 
 #include "core/engine_blocks.hpp"
 #include "core/dxbc.hpp"
-#include "core/engine_231.hpp"
+#include "core/engine_rva.hpp"
 #include "core/clients.hpp"
 #include "core/internal.hpp"
 #include "core/prof.hpp"
@@ -53,7 +53,7 @@
 namespace core::bindings {
 namespace {
 
-using namespace e231;
+using namespace rva;
 
 // Per rg_kind (0 CBV, 1 SRV, 2 UAV): the definition's byte map, its per-stage stride, the registers it covers,
 // BindDescriptor's `range`, the register letter.
@@ -251,11 +251,32 @@ std::atomic<uint32_t> g_fr_live{0}, g_fr_peak{0};
 std::atomic<uint64_t> g_fr_taken{0}, g_fr_full{0};
 
 using UpdateRootParams_t = uint64_t (*)(void* fr, void* ctx, uint8_t rays);
-using BindDescriptor_t = void (*)(void* fr, uint32_t type, uint32_t range, uint32_t slot,
-                                  const D3D12_CPU_DESCRIPTOR_HANDLE* h, bool force);
 UpdateRootParams_t g_orig_urp = nullptr;
-BindDescriptor_t g_bind = nullptr;
 bool g_attached = false;
+
+// 2.51: SFrameResources::BindDescriptor was inlined into BindConstantBuffer; implement the exact staging write.
+void bind_descriptor_inline(uint8_t* fr, uint32_t type, uint32_t kind_idx, uint32_t slot,
+                            const D3D12_CPU_DESCRIPTOR_HANDLE* h, bool force) {
+  if (!fr || !h || kind_idx >= 3) return;
+  const auto& k = kKinds[kind_idx];
+  auto* def = *reinterpret_cast<const uint8_t* const*>(fr + kFrDef);
+  if (!def) return;
+  const uint8_t param = def[k.map + type * k.stride + slot * 2];
+  if (param == 0xff) return;
+  const uint8_t* bucket = def + 0x38 + static_cast<size_t>(param) * 16;
+  *reinterpret_cast<uint64_t*>(fr + kFrStatic) &= ~(1ull << param);
+  auto* dyn_slot = reinterpret_cast<int32_t*>(fr + 0x80 + static_cast<size_t>(param) * 4);
+  const uint32_t idx = *reinterpret_cast<const uint32_t*>(bucket + 4) -
+                       *reinterpret_cast<const uint16_t*>(bucket + 8) + slot;
+  auto* staging = *reinterpret_cast<uint64_t* const*>(fr + kFrStaging);
+  if (*dyn_slot >= 0) {
+    *dyn_slot = -1;
+  } else if (!force && staging[idx] == h->ptr) {
+    return;
+  }
+  if (h->ptr) staging[idx] = h->ptr;
+  *reinterpret_cast<uint64_t*>(fr + 0x70) |= (1ull << param);
+}
 
 const char* stage_name(uint32_t s) { return s == 0 ? "VS" : s == 1 ? "PS" : "CS"; }
 char letter(uint32_t kind) { return kKinds[kind].letter; }
@@ -368,7 +389,7 @@ StageOut stage(uint8_t* fr, uint32_t gi, int32_t idx, Lease& l, uint64_t cur) {
     s->mask |= 1u << gi;
   }
   const D3D12_CPU_DESCRIPTOR_HANDLE h{static_cast<SIZE_T>(cur)};
-  g_bind(fr, g.stage, kKinds[g.kind].range, g.reg, &h, false);
+  bind_descriptor_inline(fr, g.stage, g.kind, g.reg, &h, false);
   l.stages.fetch_add(1, std::memory_order_relaxed);
   return kStaged;
 }
@@ -389,7 +410,7 @@ void restore(uint8_t* fr, uint32_t gi, int32_t idx) {
   }
   if (!old) return;  // never seen - cannot happen for a fully copied table; ours stays (a valid descriptor)
   const D3D12_CPU_DESCRIPTOR_HANDLE h{static_cast<SIZE_T>(old)};
-  g_bind(fr, g.stage, kKinds[g.kind].range, g.reg, &h, false);
+  bind_descriptor_inline(fr, g.stage, g.kind, g.reg, &h, false);
   g.restores.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1450,9 +1471,7 @@ bool needed() { return g_nleases.load() != 0; }
 void frame_tick() { g_frame.fetch_add(1, std::memory_order_relaxed); }
 
 bool attach() {
-  g_bind = reinterpret_cast<BindDescriptor_t>(g_base + kBindDescriptor);
-  if (!call_site_ok(g_base, kBindCbDescRet, kBindDescriptor) ||
-      !attach_hook(kUpdateRootParams, kSetupForDrawUrpRet, reinterpret_cast<void*>(&d_update_root_params),
+  if (!attach_hook(kUpdateRootParams, kSetupForDrawUrpRet, reinterpret_cast<void*>(&d_update_root_params),
                    reinterpret_cast<void**>(&g_orig_urp), "SFrameResources::UpdateRootParams")) {
     const uint32_t n = g_nleases.load();
     for (uint32_t i = 0; i < n; ++i) refuse_lease(g_leases[i], "UpdateRootParams did not attach / not 2.31");
