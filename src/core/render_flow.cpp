@@ -301,14 +301,60 @@ void* texture_resource(uint32_t id) {
   return rd<void*>(h, kTexResource);
 }
 
+struct BufferTable {
+  uintptr_t container;
+  uint32_t slots;
+};
+
+// Detects whether the active GpuBufferTable is the vanilla one (SDeviceData + 0x5C0AE0, 32768 slots) or the expanded
+// one installed by GpuBufferTableExpander (SDeviceData + 0x1AE3B40, 65534 slots). Both share SDeviceData::resourcesSpinLock
+// at container +0x00 and store numUnused in [0, max_slots] at container +0x08. Cached once a valid header is observed.
+BufferTable buffer_table(const uint8_t* dev) {
+  static std::atomic<uint8_t> g_state{0};  // 0 = unknown, 1 = vanilla, 2 = expanded
+  const uint8_t state = g_state.load(std::memory_order_acquire);
+  if (state == 1) return {kBufContainer, kTexSlots};
+  if (state == 2) return {kBufContainerExpanded, kBufSlotsExpanded};
+  if (!dev) return {kBufContainer, kTexSlots};
+
+  const uintptr_t expected_lock = rd<uintptr_t>(dev, kTexContainer);
+  if (!expected_lock) return {kBufContainer, kTexSlots};
+
+  auto check_header = [&](uintptr_t off, uint32_t max_slots) -> bool {
+    const uint8_t* p = dev + off;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0)
+      return false;
+    const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    if (reinterpret_cast<uintptr_t>(p) + kTexHandles > region_end) return false;
+    const uintptr_t lock = rd<uintptr_t>(p, 0);
+    const int32_t unused = rd<int32_t>(p, 8);
+    return lock == expected_lock && unused >= 0 && static_cast<uint32_t>(unused) <= max_slots;
+  };
+
+  if (check_header(kBufContainerExpanded, kBufSlotsExpanded)) {
+    g_state.store(2, std::memory_order_release);
+    if (g_sdk && g_sdk->logger)
+      g_sdk->logger->InfoF(g_handle, "render_flow: detected expanded GpuBufferTable at +0x%llx (%u slots)",
+                           static_cast<unsigned long long>(kBufContainerExpanded), kBufSlotsExpanded);
+    return {kBufContainerExpanded, kBufSlotsExpanded};
+  }
+  if (check_header(kBufContainer, kTexSlots)) {
+    g_state.store(1, std::memory_order_release);
+    return {kBufContainer, kTexSlots};
+  }
+  return {kBufContainer, kTexSlots};
+}
+
 }  // namespace
 
 void* engine_buffer(uint32_t id, uint64_t* bytes) {
   if (bytes) *bytes = 0;
-  if (id == 0 || id > kTexSlots) return nullptr;
   const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
   if (!dev) return nullptr;
-  const uint8_t* h = dev + kBufContainer + kTexHandles + size_t(id - 1) * kTexStride;
+  const BufferTable tab = buffer_table(dev);
+  if (id == 0 || id > tab.slots) return nullptr;
+  const uint8_t* h = dev + tab.container + kTexHandles + size_t(id - 1) * kTexStride;
   if (rd<int32_t>(h, 0) < 0) return nullptr;
   auto* res = rd<ID3D12Resource*>(h, kBufResource);
   if (res && bytes) *bytes = res->GetDesc().Width;
@@ -322,7 +368,9 @@ bool engine_buffer_span(uint32_t id, ID3D12Resource** resource, uint64_t* offset
   auto* res = static_cast<ID3D12Resource*>(engine_buffer(id, nullptr));
   const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
   if (!res || !dev) return false;
-  const uint8_t* h = dev + kBufContainer + kTexHandles + size_t(id - 1) * kTexStride;
+  const BufferTable tab = buffer_table(dev);
+  if (id == 0 || id > tab.slots) return false;
+  const uint8_t* h = dev + tab.container + kTexHandles + size_t(id - 1) * kTexStride;
   const uint64_t size = rd<uint32_t>(h, kBufByteSize);
   const uint64_t base = res->GetGPUVirtualAddress();
   const auto desc = res->GetDesc();
@@ -337,18 +385,28 @@ bool engine_buffer_span(uint32_t id, ID3D12Resource** resource, uint64_t* offset
 
 uint64_t engine_buffer_va(uint32_t id, uint64_t* bytes) {
   if (bytes) *bytes = 0;
-  if (id == 0 || id > kTexSlots) return 0;
   const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
   if (!dev) return 0;
-  const uint8_t* h = dev + kBufContainer + kTexHandles + size_t(id - 1) * kTexStride;
+  const BufferTable tab = buffer_table(dev);
+  if (id == 0 || id > tab.slots) return 0;
+  const uint8_t* h = dev + tab.container + kTexHandles + size_t(id - 1) * kTexStride;
   if (rd<int32_t>(h, 0) < 0) return 0;
   auto* res = rd<ID3D12Resource*>(h, kBufResource);
-  const uint64_t va = rd<uint64_t>(dev + kBufferVa + size_t(id - 1) * kBufferStride, 0);
+  const uint64_t va = rd<uint64_t>(h, kBufEntryVa);
   if (!res || !va) return 0;
   const uint64_t base = res->GetGPUVirtualAddress(), end = base + res->GetDesc().Width;
   if (va < base || va >= end) return 0;  // not this resource's: refuse rather than guess
   if (bytes) *bytes = end - va;
   return va;
+}
+
+uint64_t buffer_va_raw(uint32_t id) {
+  const auto* dev = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
+  if (!dev) return 0;
+  const BufferTable tab = buffer_table(dev);
+  if (id == 0 || id > tab.slots) return 0;
+  const uint8_t* h = dev + tab.container + kTexHandles + size_t(id - 1) * kTexStride;
+  return rd<uint64_t>(h, kBufEntryVa);
 }
 
 void want() { g_want.store(true); }

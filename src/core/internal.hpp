@@ -315,6 +315,7 @@ void* flow_texture(rg_handle h, uint32_t* gpuapi_id);
 void* engine_buffer(uint32_t gpuapi_id, uint64_t* bytes);  // a GpuApi buffer id -> its ID3D12Resource*, NULL = none
 bool engine_buffer_span(uint32_t gpuapi_id, ID3D12Resource** resource, uint64_t* offset, uint64_t* bytes);
 uint64_t engine_buffer_va(uint32_t gpuapi_id, uint64_t* bytes);  // ... -> its GPU VA (a sub-allocation's own), 0 = none
+uint64_t buffer_va_raw(uint32_t gpuapi_id);  // raw GPU VA slot (handles GpuBufferTableExpander), 0 = none / out of range
 uint32_t flow_transition(rg_handle h, uint32_t d3d12_state);
 void* flow_buffer(rg_handle h, uint32_t* gpuapi_id, uint64_t* bytes);
 uint32_t flow_buffer_transition(rg_handle h, uint32_t d3d12_state);

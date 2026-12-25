@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.6
+
+- Added compatibility with `GpuBufferTableExpander`: REDGraph now detects at runtime whether the active
+  `GpuBufferTable` is the vanilla layout (`SDeviceData + 0x5C0AE0`, 32,768 slots) or the expanded layout
+  (`SDeviceData + 0x1AE3B40`, 65,534 slots) and routes all buffer container and GPU VA reads through it
+  (`engine_buffer`, `engine_buffer_span`, `engine_buffer_va`, indirect draws via `get_d3d_buffer`, and RT TLAS
+  diagnostics).
+
 ## 0.7.5
 
 - Restored pixel shader draw callbacks for the rain mask and other passes that use the shared full-screen triangle

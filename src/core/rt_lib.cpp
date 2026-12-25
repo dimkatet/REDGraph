@@ -1593,21 +1593,15 @@ int d_nv(void* cl_engine, const void* params) {
 
 void d_tlas(uint32_t dest, uint32_t count, uint32_t instances, uint32_t a4, uint32_t scratch, uint32_t scratch_off) {
   if (bvh_probe::on()) {  // [Diagnostics] BvhProbe: this build, its instance buffer and its collector, per frame
-    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
-    const uint64_t inst = data && instances - 1u <= 0x7ffffffeu
-                              ? rd64(data + kBufferVa + size_t(instances - 1u) * kBufferStride)
-                              : 0;
+    const uint64_t inst = render_flow::buffer_va_raw(instances);
     bvh_probe::on_tlas(count, inst, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_base));
   }
   ID3D12GraphicsCommandList2* cl = mark_create() ? mark_list() : nullptr;
   uint32_t seq = 0;
   if (cl) {
     Mark& m = mark_take(kMarkTlas, &seq);
-    const auto* data = *reinterpret_cast<const uint8_t* const*>(g_base + kDeviceData);
-    auto va = [&](uint32_t buf) -> uint64_t {
-      return data && buf - 1u <= 0x7ffffffeu ? rd64(data + kBufferVa + size_t(buf - 1) * kBufferStride) : 0;
-    };
-    const uint64_t inst = va(instances), scr = va(scratch);
+    const uint64_t inst = render_flow::buffer_va_raw(instances);
+    const uint64_t scr = render_flow::buffer_va_raw(scratch);
     const uint32_t bad = (count && !inst ? 1u : 0u) + (!scr ? 1u : 0u);
     m.w = count;
     m.h = bad;

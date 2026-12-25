@@ -238,7 +238,8 @@ constexpr uintptr_t kAddProxiesEvalRet1 = 0x2e8ee7f;    // CRenderAccelerationSt
 constexpr uintptr_t kAddProxiesEvalRet2 = 0x2e8f08b;
 constexpr uintptr_t kBuildTlas = 0x3905fe0;
 constexpr uintptr_t kBuildTlasRet = 0x3490cfd;       // CRenderLightVolumeCollector::UpdateAccelerationStructures -> it
-constexpr uintptr_t kBufferVa = 0x5c0b00;            // in the device data: + (id - 1) * 0xb0 = a buffer's GPU VA
+// GPU VA offset inside a buffer container handle (vanilla: 0x5c0ae0 + 0x10 + 0x10 = 0x5c0b00; expanded: 0x1ae3b60).
+constexpr uintptr_t kBufEntryVa = 0x10;
 constexpr size_t kBufferStride = 0xb0;
 // AS lifetime (light-volume check, 0.3.2): an AS id is a 16-bit slot (free list of u16) of a 0x58 B entry at device
 // data + 0xd1b6a0 (+0 refcount, +0x20 the pool resource, +0x40 its offset). Create(desc*) -> id in eax; Release drops
@@ -367,8 +368,12 @@ constexpr uintptr_t kTexResource = 0x08;
 constexpr uint32_t kTexSlots = 32768;
 // GpuApi buffer container, the same template (GpuApi::CreateBuffer -> ResourceContainer::Create at SDeviceData +
 // 0x5C0AE0; GpuApi::GetD3DBuffer reads +0x5C0B08 + (id - 1) * 0xB0, GetBufferDesc +0x5C0AF8): 32768 handles of 0xB0
-// {i32 refCount (< 0 = unused), +8 BufferDesc, +0x18 ID3D12Resource*}
+// {i32 refCount (< 0 = unused), +8 BufferDesc, +0x10 GPU VA, +0x18 ID3D12Resource*}.
+// GpuBufferTableExpander appends an expanded 65534-slot table right after vanilla SDeviceData (+0x1AE3B40) and leaves
+// the vanilla slot zeroed; render_flow::buffer_table() detects whichever one is active at runtime.
 constexpr uintptr_t kBufContainer = 0x5c0ae0;
+constexpr uintptr_t kBufContainerExpanded = 0x1ae3b40;
+constexpr uint32_t kBufSlotsExpanded = 65534;
 constexpr uintptr_t kBufResource = 0x18;
 constexpr uintptr_t kBufByteSize = 0x8;  // low u32 of BufferDesc stored by GpuApi::CreateBuffer
 
