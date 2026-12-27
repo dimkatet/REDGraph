@@ -55,6 +55,9 @@ Target game: `Cyberpunk2077.exe` **2.51** (`File version: 3.0.88.65183`, `C:\Pro
 - **`RtVariantTest` (mode 1)**: **PASS** (`rt_variant_test_318cee44` added to state object `#78`, `swapped 600 / 1200 / 1800`, `out_of_scope 0`, `missing 0`).
 - **`LeaseTexTest`**: `m_LUTGenerateACES2019` (`2d0bdc73...`) PSO matched, all 3 leases (`t64`, `u16`, `u17`) granted, companion PSO cloned, client texture uploaded on frame 60 (note: in-game dispatch may use `m_LUTGenerateACES2019_R11G11B10` `789a87353c2d68e0363376111812dede` depending on output format).
 - **`ComposeTest`**: VS+PS composed (`5 of 5` combinations built); VS swaps `+679..+1315` (**PASS** in phases A/D), PS `ecab3c6a` (`m_shaderSkyColorCubemap`) stays `+0` during normal sky rendering.
+- **`ReadbackTest`**: **PASS** (10 pass, 0 fail), with the graphics root signature's flags patched in its two 2.51 creators
+  (`0x38de4b0`, `0x38de870`).
+- **`DrawTest`**: **PASS** (6 phases, 0 fail). The sky draws it uses are system draws.
 
 ## RenderFlow buffers (PR #3)
 
@@ -65,6 +68,6 @@ Target game: `Cyberpunk2077.exe` **2.51** (`File version: 3.0.88.65183`, `C:\Pro
 
 ## 4. Remaining Minor / Untested Items
 - **Full-screen draws**. The 2.51 shared helper at `0x34e5f00` covers the rain mask and rain draws from `CRenderNode_ScreenSpaceRain::Execute`. REDGraph checks the mask call site at return RVA `0x358e769` before attaching a post-hook to the helper. Directly inlined draws at sites such as `0x33d35e0` and `0x35bfb91` bypass this hook.
-- **Other inlined draw paths**. `DrawPrimitive`, `DrawIndexedPrimitiveIndirect` and `DrawIndexedPrimitiveIndirectNoBuffers` remain unhooked in 2.51. `DrawTest` and `ReadbackTest` have yet to run on 2.51.
+- **Other inlined draw paths**. `DrawPrimitive`, `DrawIndexedPrimitiveIndirect` and `DrawIndexedPrimitiveIndirectNoBuffers` remain unhooked in 2.51.
 - **`rt_lib.cpp` AS markers (`DestroyAs` / `AsHandle`)**: `DestroyAs` (inlined into `EvictQueuedDeletions` `0x38e1b94`) and `AsHandle` (inlined into `LightVolumeCollector`) still have 2.50 RVAs in `engine_rva.hpp` (only used when DRED AS markers are enabled).
 - **`ui.cpp` fallback**: Currently uses 2.51 offsets directly; once `RED4ext` adds `CGlobalFunction_ctor` to `cyberpunk2077_addresses.json`, can optionally restore `UniversalRelocPtr` or keep the direct path behind a runtime check.
