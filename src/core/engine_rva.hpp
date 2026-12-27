@@ -158,20 +158,24 @@ constexpr size_t kRtSoEntry = 24;
 constexpr uintptr_t kRtStateObjects = 0x1406c58;  // in the device data: the state-object container's entries
 constexpr size_t kRtStateObjectStride = 0x38;     // = the creator's `out`: +0 ComPtr<ID3D12StateObject>, +0x10 names
 constexpr uintptr_t kFlushPendingBarriers = 0x3e3bb4;  // inlined in 2.51; use flush_pending_barriers()
-// The global GRAPHICS root signature's flags (2.5). Two creators store it at device data + 0x1410638 (the compute one
-// at +0x1410640, flags 0): a 1.0 desc for D3D12SerializeRootSignature, `mov qword ptr [rbp-0x10], 1` - the one that
-// RAN on 2.5 / NVIDIA, 2026-10-24 -, and a 1.1 desc for the versioned serializer, `mov dword ptr [rbp-8], 1`. Flags 1 =
+// The global GRAPHICS root signature's flags (2.51). Two creators store it at device data + 0x1410638 (the compute one
+// at +0x1410640, flags 0), InitDevice calls one of them: a 1.0 desc for D3D12SerializeRootSignature,
+// `mov qword ptr [rbp+0x27], 1`, and a 1.1 desc for the versioned serializer, `mov qword ptr [rbp+0x2f], 1`. Flags 1 =
 // ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT only: without ALLOW_STREAM_OUTPUT (0x40) no PSO on it may stream out ([Dev]
 // Readback's vsout: CreateGraphicsPipelineState E_INVALIDARG) - the dev switch patches both immediates to 0x41 at Load,
-// before InitDevice creates it. {rva, the instruction's bytes, offset of the immediate's low byte}.
+// before InitDevice creates it. The bytes alone do not identify the place (a store of 1 to a stack slot is all over the
+// exe: a buffer view's flags, a copy location's type), so the creator's call site is checked too.
+// {the creator, the return address of InitDevice's call to it, the instruction, its bytes, offset of the immediate's
+// low byte}.
 struct CodePatchSite {
+  uintptr_t fn, fn_ret;
   uintptr_t rva;
   uint8_t bytes[8];
   uint32_t size, imm;
 };
 constexpr CodePatchSite kGfxRootSigFlags[2] = {
-    {0x38e92b7, {0x48, 0xC7, 0x45, 0xF0, 0x01, 0x00, 0x00, 0x00}, 8, 4},
-    {0x38f8391, {0xC7, 0x45, 0xF8, 0x01, 0x00, 0x00, 0x00}, 7, 3},
+    {0x38de4b0, 0x38e1107, 0x38de509, {0x48, 0xC7, 0x45, 0x27, 0x01, 0x00, 0x00, 0x00}, 8, 4},
+    {0x38de870, 0x38e10fb, 0x38de8d1, {0x48, 0xC7, 0x45, 0x2F, 0x01, 0x00, 0x00, 0x00}, 8, 4},
 };
 // Acceleration-structure builds (markers, 0.3.2). The BLAS batch builder (the symbols call it
 // BindAccelerationStructure+0x104 - a folded name) records per BLAS either the statically linked

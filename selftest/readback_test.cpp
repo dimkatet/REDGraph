@@ -10,7 +10,7 @@
 //     2 ENGINE  flow:583c0f7f after:CRenderNode_RenderVolumetricCloudsLighting (t64, the cloud shadow map, right
 //               after its writer): done, 512 x 512, DXGI 28, the file's size -> PASS / FAIL; its stats logged
 //     3 BEFORE  flow:583c0f7f before:CRenderNode_VolumetricFog - informational (t64 is a lighting global there)
-//     4 BLOCK   block:CRenderInterface::CalculateSharedConstants (cb12): done, 2512 bytes -> PASS / FAIL
+//     4 BLOCK   block:CRenderInterface::CalculateSharedConstants (cb12): done, 2576 bytes -> PASS / FAIL
 //     5 REFUSED a bad spec, an unknown block, no node, a node that never runs (frames:30) -> all "failed"
 //     9 VSOUT   vsout:69090ccd (the sky-scattering pass's VS, every frame) - Stream Output of the engine's own VS: done,
 //               vertices = the draw's count x instances (.json), the file = vertices x stride, SV_Position without NaN /
@@ -135,9 +135,9 @@ bool check_engine(const rg_readback_info& i, std::string* why) {
 bool check_block(const rg_readback_info& i, std::string* why) {
   const std::vector<uint8_t> f = read_file(i.path);
   char b[120];
-  std::snprintf(b, sizeof b, "file %zu bytes (expected 2512, cb12 on 2.5)", f.size());
+  std::snprintf(b, sizeof b, "file %zu bytes (expected 2576, cb12 on 2.51)", f.size());
   *why = b;
-  return f.size() == 2512;
+  return f.size() == 2576;
 }
 
 uint64_t json_u64(const std::string& j, const char* key) {
