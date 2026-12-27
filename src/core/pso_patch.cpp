@@ -873,7 +873,9 @@ bool apply_swap(Pipe pipe, uint8_t* ctx, uintptr_t state_off) {
 
 bool d_cs_bind(uint8_t* ctx) { return g_orig_cs_bind(ctx) && apply_swap(kCompute, ctx, kCtxComputeState); }
 bool d_gfx_bind(uint8_t* ctx, int32_t prim_type) {
-  return g_orig_gfx_bind(ctx, prim_type) && apply_swap(kGraphics, ctx, kCtxGraphicsState);
+  if (!g_orig_gfx_bind(ctx, prim_type) || !apply_swap(kGraphics, ctx, kCtxGraphicsState)) return false;
+  if (t_gfx.subs) passes::before_inlined_draw(ctx, _ReturnAddress());
+  return true;
 }
 
 Patch* patch_of(rg_handle h) {

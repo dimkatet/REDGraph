@@ -83,9 +83,9 @@ constexpr uintptr_t kDispatchIndirectCompute = 0x35b0660;
 constexpr uint8_t kDispatchIndirectComputeHead[16] = {0x48, 0x83, 0xEC, 0x48, 0x8B, 0x41, 0x20, 0xFF,
                                                       0xC8, 0x3D, 0xFE, 0xFF, 0xFF, 0x7F, 0x0F, 0x87};
 constexpr uintptr_t kGetCommandListContext = 0x337230;   // inlined in 2.51; use get_ctx()
-// The graphics wing (2026-10-10): EVERY draw goes through GraphicsPSO::CreatePSO from one of two places - GpuApi::
-// SetupForDraw (its 7 callers below record the draw after it) or DrawIndexedPrimitive (SetupForDraw inlined). Each
-// records ONE D3D12 draw at its end, skipped when the PSO came back NULL (still compiling): the graphics-dirty byte
+// The graphics wing: EVERY draw goes through SetupForDraw (2.51: 16 call sites). Five entries are functions of their own
+// and are hooked; DrawPrimitive, DrawIndexedPrimitiveIndirect and DrawIndexedPrimitiveIndirectNoBuffers are inlined into
+// their callers (kInlinedDraws). Each records ONE D3D12 draw at its end, skipped when the PSO came back NULL (still compiling): the graphics-dirty byte
 // (kCtxGraphicsDirty) is then still 1. The bind is skipped too while that byte is 0 - a batch of draws resolves its PSO
 // once - so "which PSO drew" is ctx+0x3d0, not the last bind.
 //   DrawIndexedPrimitive(type, base_vertex, start_index, index_count, instances, start_instance) -> DrawIndexedInstanced
@@ -97,20 +97,37 @@ constexpr uintptr_t kGetCommandListContext = 0x337230;   // inlined in 2.51; use
 //     DrawIndexedInstanced (UI / debug)
 constexpr uintptr_t kDrawIndexedPrimitive = 0x38fd240;
 constexpr uintptr_t kDrawIndexedPrimitiveRet = 0x34ec0e2;  // CRenderGeometryBatcher::DrawMeshInstances -> it
-constexpr uintptr_t kDrawPrimitive = 0xc65334;
-constexpr uintptr_t kDrawPrimitiveRet = 0x3338ac;  // DrawSingle -> it
 constexpr uintptr_t kDrawFullscreenTriangle = 0x34e5f00;  // (shader manager, shader set ID)
 constexpr uintptr_t kDrawFullscreenTriangleRet = 0x358e769;  // CRenderNode_ScreenSpaceRain::Execute -> it (mask)
-constexpr uintptr_t kDrawIndexedIndirect = 0x342aa8;  // DrawIndexedPrimitiveIndirect
-constexpr uintptr_t kDrawIndexedIndirectRet = 0x342433;  // CRenderTerrainCellCollector::RenderAutoSpawnMeshes -> it
 constexpr uintptr_t kDrawIndirectNoBuffers = 0x38fd2e0;  // DrawPrimitiveIndirectNoBuffers
 constexpr uintptr_t kDrawIndirectNoBuffersRet = 0x357aa66;  // CRenderNode_RenderVolumetricClouds::Execute -> it
-constexpr uintptr_t kDrawIndexedIndirectNoBuffers = 0x413a74;  // DrawIndexedPrimitiveIndirectNoBuffers
-constexpr uintptr_t kDrawIndexedIndirectNoBuffersRet = 0x228dae5;  // a helper of CRenderDistantLightBatcher::RenderLights -> it (tail jmp E9, 2.5)
 constexpr uintptr_t kDrawSystemPrimitive = 0x38fd3a0;
 constexpr uintptr_t kDrawSystemPrimitiveRet = 0x34dfd10;
 constexpr uintptr_t kDrawSystemIndexed = 0x38fd570;  // DrawSystemIndexedPrimitive_Impl
 constexpr uintptr_t kDrawSystemIndexedRet = 0x38fd8f5;
+// The draws inlined into their callers (2.51): when SetupForDraw answers true, the caller loads ctx + kCtxCmdList and makes
+// one D3D12 call on it, with no other use of the list in between.
+// {the return address of the SetupForDraw call, the return address of the draw, the draw's slot in the list's vtable}
+constexpr uint32_t kListSlotDraw = 12, kListSlotDrawIndexed = 13, kListSlotExecuteIndirect = 59;
+struct InlinedDraw {
+  uintptr_t setup_ret, draw_ret;
+  uint32_t slot;
+  const char* where;
+};
+constexpr InlinedDraw kInlinedDraws[] = {
+    {0x34ed8a0, 0x34ed8c5, kListSlotDrawIndexed, "DrawSingle (indexed, in its loop)"},
+    {0x34ed9a3, 0x34ed9c3, kListSlotDraw, "DrawSingle (not indexed)"},
+    {0x34eda76, 0x34eda9b, kListSlotDrawIndexed, "DrawSingle (indexed)"},
+    {0x3605a3b, 0x3605a9e, kListSlotExecuteIndirect, "CRenderTerrainCellCollector::RenderAutoSpawnMeshes"},
+    {0x34942fa, 0x349435c, kListSlotExecuteIndirect, "CRenderDistantLightBatcher (indirect)"},
+    {0x34944ec, 0x349450c, kListSlotDrawIndexed, "CRenderDistantLightBatcher (indexed)"},
+    {0x3491cb0, 0x3491cd6, kListSlotDrawIndexed, "function 0x3491960"},
+    {0x3510ca5, 0x3510cc5, kListSlotDrawIndexed, "CRenderDrawer::DrawUnitSphere"},
+    {0x33d35e5, 0x33d3606, kListSlotDraw, "function 0x33d2e50"},
+    {0x33d4362, 0x33d437f, kListSlotDraw, "CMipmapGenerator::GenerateMipmaps_PS"},
+    {0x35bfb96, 0x35bfbb7, kListSlotDraw, "RenderBinkVideo::ShowFrame"},
+};
+constexpr uint32_t kNumInlinedDraws = sizeof(kInlinedDraws) / sizeof(kInlinedDraws[0]);
 // GpuApi::GetD3DBuffer(const BufferRef*) -> ID3D12Resource* (device data + (id-1) * 0xb0 + 0x5c0b08)
 constexpr uintptr_t kGetD3DBuffer = 0x342b1c;  // inlined in 2.51; use get_d3d_buffer()
 constexpr uintptr_t kCtxIndirectArgs = 0x6c;    // BufferRef of the indirect arguments (BindIndirectArgs)

@@ -15,7 +15,8 @@
 // A request whose context (or, for a companion, bound PSO) changed before the engine's Dispatch returned is dropped; a
 // companion with leases (bindings) is accepted only when its descriptors are in the table the engine's dispatch uses.
 //
-// The GRAPHICS wing (2026-10-10, engine_rva.hpp "The graphics wing"): post-hooks on the eight GpuApi draw entries,
+// The GRAPHICS wing (engine_rva.hpp "The graphics wing"): post-hooks on the five GpuApi draw entries that are functions
+// of their own, and a stand-in command list for the draws the compiler inlined, told by who called SetupForDraw;
 // attached only if a client registered a draw subscription. A draw is ours when the bind funnel's last graphics bind
 // on this thread carried a subscribed shader and that PSO is still the one on the list (pso::draw_bound) - one
 // thread-local load for every other draw. From inside the subscriptions: companion draws (the same draw again with
@@ -330,24 +331,21 @@ void on_draw(const rg_draw_info& info) {
   }
 }
 
-// The eight entries. Each forwards its arguments untouched; a system-primitive entry's are passed as 64-bit words
-// (its VertexLayoutRef by value, red::Function refs). DrawSystemPrimitive(type, count, layout, fill, instances,
-// start_instance, cu) -> DrawInstanced(count, instances, 0, start_instance); DrawSystemIndexedPrimitive_Impl(?, type,
-// vertices, index_count, layout, fill, fill, instances, start_instance) -> DrawIndexedInstanced(index_count, instances,
-// 0, 0, start_instance) - both return WITHOUT drawing on a zero count (the PSO on the list is then the previous
+// The entries that are functions of their own. Each forwards its arguments untouched; a system-primitive entry's are
+// passed as 64-bit words (its VertexLayoutRef by value, red::Function refs). DrawSystemPrimitive(type, count, layout,
+// fill, instances, start_instance, cu) -> DrawInstanced(count, instances, 0, start_instance);
+// DrawSystemIndexedPrimitive_Impl(?, type, vertices, index_count, layout, fill, fill, instances, start_instance) ->
+// DrawIndexedInstanced(index_count, instances, 0, 0, start_instance) - both return WITHOUT drawing on a zero count (the PSO on the list is then the previous
 // draw's: not reported).
 using DrawIndexed_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
-using DrawPrimitive_t = void (*)(uint32_t, uint32_t, uint32_t, uint32_t);
 using DrawFullscreen_t = void (*)(void*, uint32_t);
 using DrawIndirect_t = void (*)(uint32_t, uint32_t);
 using DrawSystem7_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 using DrawSystem9_t = void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                uint64_t);
 DrawIndexed_t g_orig_draw_indexed = nullptr;
-DrawPrimitive_t g_orig_draw_primitive = nullptr;
 DrawFullscreen_t g_orig_draw_fullscreen = nullptr;
-DrawIndirect_t g_orig_draw_indexed_indirect = nullptr, g_orig_draw_indirect_nb = nullptr,
-               g_orig_draw_indexed_indirect_nb = nullptr;
+DrawIndirect_t g_orig_draw_indirect_nb = nullptr;
 DrawSystem7_t g_orig_draw_system = nullptr;
 DrawSystem9_t g_orig_draw_system_indexed = nullptr;
 
@@ -361,14 +359,6 @@ void d_draw_indexed(uint32_t type, uint32_t base_vertex, uint32_t start, uint32_
   if (pso::draw_subs_pending())
     on_draw({RG_DRAW_INDEXED, 0, count, instances, start, static_cast<int32_t>(base_vertex), start_instance});
 }
-void d_draw_primitive(uint32_t type, uint32_t a2, uint32_t count, uint32_t a4) {
-  prof::Scope prof_scope(prof::kDraw);
-  {
-    prof::Pause engine;
-    g_orig_draw_primitive(type, a2, count, a4);
-  }
-  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, count, 1, 0, 0, 0});
-}
 void d_draw_fullscreen(void* shader_manager, uint32_t shader_set_id) {
   prof::Scope prof_scope(prof::kDraw);
   {
@@ -377,14 +367,13 @@ void d_draw_fullscreen(void* shader_manager, uint32_t shader_set_id) {
   }
   if (pso::draw_subs_pending()) on_draw({RG_DRAW_INSTANCED, 0, 3, 1, 0, 0, 0});
 }
-template <DrawIndirect_t* Orig, uint32_t Kind>
-void d_draw_indirect(uint32_t type, uint32_t a2) {
+void d_draw_indirect_nb(uint32_t type, uint32_t a2) {
   prof::Scope prof_scope(prof::kDraw);
   {
     prof::Pause engine;
-    (*Orig)(type, a2);
+    g_orig_draw_indirect_nb(type, a2);
   }
-  if (pso::draw_subs_pending()) on_draw({Kind, 0, 0, 0, 0, 0, 0});
+  if (pso::draw_subs_pending()) on_draw({RG_DRAW_INDIRECT, 0, 0, 0, 0, 0, 0});
 }
 void d_draw_system(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
   prof::Scope prof_scope(prof::kDraw);
@@ -418,27 +407,96 @@ struct DrawHook {
 DrawHook g_draw_hooks[] = {
     {kDrawIndexedPrimitive, kDrawIndexedPrimitiveRet, reinterpret_cast<void*>(&d_draw_indexed),
      reinterpret_cast<void**>(&g_orig_draw_indexed), "GpuApi::DrawIndexedPrimitive", false},
-    {kDrawPrimitive, kDrawPrimitiveRet, reinterpret_cast<void*>(&d_draw_primitive),
-     reinterpret_cast<void**>(&g_orig_draw_primitive), "GpuApi::DrawPrimitive", false},
     {kDrawFullscreenTriangle, kDrawFullscreenTriangleRet, reinterpret_cast<void*>(&d_draw_fullscreen),
      reinterpret_cast<void**>(&g_orig_draw_fullscreen), "full-screen triangle helper", false},
-    {kDrawIndexedIndirect, kDrawIndexedIndirectRet,
-     reinterpret_cast<void*>(&d_draw_indirect<&g_orig_draw_indexed_indirect, RG_DRAW_INDEXED_INDIRECT>),
-     reinterpret_cast<void**>(&g_orig_draw_indexed_indirect), "GpuApi::DrawIndexedPrimitiveIndirect", false},
-    {kDrawIndirectNoBuffers, kDrawIndirectNoBuffersRet,
-     reinterpret_cast<void*>(&d_draw_indirect<&g_orig_draw_indirect_nb, RG_DRAW_INDIRECT>),
+    {kDrawIndirectNoBuffers, kDrawIndirectNoBuffersRet, reinterpret_cast<void*>(&d_draw_indirect_nb),
      reinterpret_cast<void**>(&g_orig_draw_indirect_nb), "GpuApi::DrawPrimitiveIndirectNoBuffers", false},
-    {kDrawIndexedIndirectNoBuffers, kDrawIndexedIndirectNoBuffersRet,
-     reinterpret_cast<void*>(&d_draw_indirect<&g_orig_draw_indexed_indirect_nb, RG_DRAW_INDEXED_INDIRECT>),
-     reinterpret_cast<void**>(&g_orig_draw_indexed_indirect_nb), "GpuApi::DrawIndexedPrimitiveIndirectNoBuffers",
-     false},
     {kDrawSystemPrimitive, kDrawSystemPrimitiveRet, reinterpret_cast<void*>(&d_draw_system),
      reinterpret_cast<void**>(&g_orig_draw_system), "GpuApi::DrawSystemPrimitive", false},
     {kDrawSystemIndexed, kDrawSystemIndexedRet, reinterpret_cast<void*>(&d_draw_system_indexed),
      reinterpret_cast<void**>(&g_orig_draw_system_indexed), "GpuApi::DrawSystemIndexedPrimitive_Impl", false},
 };
 
+// ---- the inlined draws (kInlinedDraws) ----
+// No function to hook. SetupForDraw's hook knows the caller by its return address, and what the caller does next is load
+// ctx + kCtxCmdList and make its one draw call. For a subscribed draw it finds a stand-in list there: its slot restores
+// the real list, makes the engine's call on it and reports the draw. Nothing of the driver's is touched.
+struct StandInList {
+  void* const* vt;
+  ID3D12GraphicsCommandList* real;
+  uint8_t* ctx;
+};
+thread_local StandInList t_stand_in{};
+bool g_site_ok[kNumInlinedDraws] = {};
+std::atomic<bool> g_site_seen[kNumInlinedDraws] = {};
+
+ID3D12GraphicsCommandList* take_real(StandInList* self) {
+  *reinterpret_cast<void**>(self->ctx + kCtxCmdList) = self->real;
+  return self->real;
+}
+
+void STDMETHODCALLTYPE d_list_draw(StandInList* self, UINT count, UINT instances, UINT start, UINT start_instance) {
+  prof::Scope prof_scope(prof::kDraw);
+  {
+    prof::Pause engine;
+    take_real(self)->DrawInstanced(count, instances, start, start_instance);
+  }
+  on_draw({RG_DRAW_INSTANCED, 0, count, instances, start, 0, start_instance});
+}
+void STDMETHODCALLTYPE d_list_draw_indexed(StandInList* self, UINT count, UINT instances, UINT start, INT base_vertex,
+                                           UINT start_instance) {
+  prof::Scope prof_scope(prof::kDraw);
+  {
+    prof::Pause engine;
+    take_real(self)->DrawIndexedInstanced(count, instances, start, base_vertex, start_instance);
+  }
+  on_draw({RG_DRAW_INDEXED, 0, count, instances, start, base_vertex, start_instance});
+}
+void STDMETHODCALLTYPE d_list_execute_indirect(StandInList* self, ID3D12CommandSignature* sig, UINT max,
+                                               ID3D12Resource* args, UINT64 offset, ID3D12Resource* count,
+                                               UINT64 count_offset) {
+  prof::Scope prof_scope(prof::kDraw);
+  {
+    prof::Pause engine;
+    take_real(self)->ExecuteIndirect(sig, max, args, offset, count, count_offset);
+  }
+  on_draw({RG_DRAW_INDEXED_INDIRECT, 0, 0, 0, 0, 0, 0});
+}
+
+// Only the three slots a site calls; site_ok has read the call instruction, so no other is reached.
+struct StandInVtable {
+  void* slot[kListSlotExecuteIndirect + 1] = {};
+  StandInVtable() {
+    slot[kListSlotDraw] = reinterpret_cast<void*>(&d_list_draw);
+    slot[kListSlotDrawIndexed] = reinterpret_cast<void*>(&d_list_draw_indexed);
+    slot[kListSlotExecuteIndirect] = reinterpret_cast<void*>(&d_list_execute_indirect);
+  }
+};
+const StandInVtable g_stand_in_vt;
+
+// The SetupForDraw call, and the draw call through the expected vtable slot: call [rax + slot * 8], or call r11.
+bool site_ok(const InlinedDraw& s) {
+  if (!call_site_ok(g_base, s.setup_ret, kGraphicsCreatePSO)) return false;
+  const auto* p = reinterpret_cast<const uint8_t*>(g_base + s.draw_ret - 3);
+  if (s.slot == kListSlotExecuteIndirect) return p[0] == 0x41 && p[1] == 0xFF && p[2] == 0xD3;
+  return p[0] == 0xFF && p[1] == 0x50 && p[2] == s.slot * 8;
+}
+
 }  // namespace
+
+void before_inlined_draw(uint8_t* ctx, const void* setup_ret) {
+  const uintptr_t rva = reinterpret_cast<uintptr_t>(setup_ret) - g_base;
+  for (uint32_t i = 0; i < kNumInlinedDraws; ++i) {
+    if (kInlinedDraws[i].setup_ret != rva) continue;
+    auto** list = reinterpret_cast<void**>(ctx + kCtxCmdList);
+    if (!g_site_ok[i] || !*list) return;
+    if (!g_site_seen[i].load(std::memory_order_relaxed) && !g_site_seen[i].exchange(true))
+      g_sdk->logger->InfoF(g_handle, "pso swap: first subscribed draw inlined in %s", kInlinedDraws[i].where);
+    t_stand_in = {g_stand_in_vt.slot, static_cast<ID3D12GraphicsCommandList*>(*list), ctx};
+    *list = &t_stand_in;
+    return;
+  }
+}
 
 rg_handle pass_register(const char* name) {
   if (!registration_open()) return RG_E_LATE;
@@ -586,6 +644,14 @@ bool attach() {
     else
       g_sdk->logger->WarnF(g_handle, "pso swap: draw hooks - only %u of %u hooks attached: draws through "
                            "the others are NOT reported", ok, all);
+    uint32_t sites = 0;
+    for (uint32_t i = 0; i < kNumInlinedDraws; ++i)
+      sites += (g_site_ok[i] = site_ok(kInlinedDraws[i])) ? 1u : 0u;
+    if (sites == kNumInlinedDraws)
+      g_sdk->logger->InfoF(g_handle, "pso swap: %u inlined draw sites found", sites);
+    else
+      g_sdk->logger->WarnF(g_handle, "pso swap: only %u of %u inlined draw sites found: draws at the others are NOT "
+                           "reported", sites, kNumInlinedDraws);
   }
   return g_attached;
 }

@@ -283,6 +283,8 @@ bool has_subs();
 rg_handle draw_subscribe(const char* name, uint32_t stage, const uint8_t* hash16, rg_draw_fn fn, void* user);
 uint32_t draw_subs_for(const uint8_t* vs16, const uint8_t* ps16);  // NULL = that stage has no bytecode
 bool has_draw_subs();
+// From SetupForDraw's hook, for a subscribed draw about to be made: reports it when its caller has the draw inlined.
+void before_inlined_draw(uint8_t* ctx, const void* setup_ret);
 uint32_t draw_companion_request(rg_handle h);
 uint32_t after_draw(rg_handle pass, rg_pass_fn fn, void* user);
 // The draw `d` once more on list `cl` of context `ctx`, as the engine's entry made it (readback's vsout).

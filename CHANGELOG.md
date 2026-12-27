@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Draw subscriptions, draw companions and passes after a draw work again in Cyberpunk 2077 2.51 for single meshes,
+  terrain vegetation, distant lights, generated mips and videos. 2.51 has no separate function for those draws, so
+  three draw hooks could not attach.
+
 ## 0.7.5
 
 - Restored pixel shader draw callbacks for the rain mask and other passes that use the shared full-screen triangle

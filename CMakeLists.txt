@@ -153,6 +153,7 @@ if(RG_BUILD_SELFTEST)
     selftest/wrap_use_test.cpp
     selftest/flow_buffer_test.cpp
     selftest/draw_test.cpp
+    selftest/inlined_draw_test.cpp
     selftest/hlsl_test.cpp
     selftest/reload_test.cpp
     selftest/readback_test.cpp

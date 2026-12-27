@@ -48,6 +48,10 @@ namespace draw_test {  // [Tests] DrawTest: the graphics wing of M4 (draw subscr
 void register_with(const rg_host* host, bool on);
 }  // namespace draw_test
 
+namespace inlined_draw_test {  // [Tests] InlinedDrawTest: draws 2.51 inlined into their callers, one shader per call kind
+void register_with(const rg_host* host, bool on);
+}  // namespace inlined_draw_test
+
 namespace hlsl_test {  // [Tests] HlslTest: compile_hlsl (a good CS, a broken PS, an RT library refused)
 bool available(const rg_host* host);  // the host has compile_hlsl
 void register_with(const rg_host* host, bool on);
