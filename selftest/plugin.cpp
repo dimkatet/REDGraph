@@ -35,7 +35,7 @@ namespace {
 struct Wanted {
   bool flow = false, lease_tex = false, compose = false, state = false, wrap_use = false, draw = false, hlsl = false,
        reload = false, readback = false, flow_buffer = false, bvh_swap = false, hit_records = false, morph_proxy = false;
-  bool morph_stream = false;
+  bool morph_stream = false, inlined_draw = false;
   int rtv = 0, swap = 0, scope = 0;
 } g_want;
 
@@ -249,6 +249,7 @@ void on_host(const rg_host* host, void*) {
   selftest::wrap_use_test::register_with(host, g_want.wrap_use);
   selftest::flow_buffer_test::register_with(host, g_want.flow_buffer);
   selftest::draw_test::register_with(host, g_want.draw);
+  selftest::inlined_draw_test::register_with(host, g_want.inlined_draw);
   selftest::reload_test::register_with(host, g_want.reload);
   selftest::readback_test::register_with(host, g_want.readback);
   selftest::bvh_swap_test::register_with(host, g_want.bvh_swap);
@@ -275,6 +276,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle, RED4ex
     if (const std::string* s = ini.find("Tests", "WrapUseTest")) g_want.wrap_use = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "FlowBufferTest")) g_want.flow_buffer = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "DrawTest")) g_want.draw = *s == "true" || *s == "1";
+    if (const std::string* s = ini.find("Tests", "InlinedDrawTest")) g_want.inlined_draw = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "HlslTest")) g_want.hlsl = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "ReloadTest")) g_want.reload = *s == "true" || *s == "1";
     if (const std::string* s = ini.find("Tests", "ReadbackTest")) g_want.readback = *s == "true" || *s == "1";
