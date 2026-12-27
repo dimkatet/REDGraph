@@ -1388,13 +1388,15 @@ std::string pending_text(const Req& r) {
 }
 
 // vsout needs a graphics root signature that allows Stream Output: the engine's global one gets the flag (its creators'
-// immediates, checked byte for byte first). At Load - InitDevice creates the root signatures later.
+// immediates, each creator's call site and the bytes checked first). At Load - InitDevice creates them later.
 void allow_stream_output() {
   uint32_t done = 0;
   for (const rva::CodePatchSite& c : rva::kGfxRootSigFlags) {
     auto* p = reinterpret_cast<uint8_t*>(g_base + c.rva);
     DWORD old = 0;
-    if (std::memcmp(p, c.bytes, c.size) != 0 || !VirtualProtect(p + c.imm, 1, PAGE_EXECUTE_READWRITE, &old)) continue;
+    if (!rva::call_site_ok(g_base, c.fn_ret, c.fn) || std::memcmp(p, c.bytes, c.size) != 0 ||
+        !VirtualProtect(p + c.imm, 1, PAGE_EXECUTE_READWRITE, &old))
+      continue;
     p[c.imm] = 0x01 | 0x40;  // D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT | ALLOW_STREAM_OUTPUT
     VirtualProtect(p + c.imm, 1, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, c.size);
